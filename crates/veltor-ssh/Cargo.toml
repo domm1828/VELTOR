@@ -1,0 +1,14 @@
+[package]
+name = "veltor-ssh"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "SSH and SFTP: profiles, host keys, tunnels and remote sessions."
+
+[dependencies]
+veltor-core.workspace = true
+veltor-events.workspace = true
+veltor-security.workspace = true
+veltor-files.workspace = true

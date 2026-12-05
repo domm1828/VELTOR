@@ -1,0 +1,13 @@
+[package]
+name = "veltor-editor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Text editing (MVP: tui-textarea) and external editor launch."
+
+[dependencies]
+veltor-core.workspace = true
+veltor-events.workspace = true
+veltor-files.workspace = true

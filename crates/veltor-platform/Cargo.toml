@@ -1,0 +1,10 @@
+[package]
+name = "veltor-platform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "OS adapters for Windows, Unix and common behavior."
+
+[dependencies]

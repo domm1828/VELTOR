@@ -1,0 +1,14 @@
+[package]
+name = "veltor-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Global state, module lifecycle, task coordination and error handling."
+
+[dependencies]
+veltor-events.workspace = true
+veltor-storage.workspace = true
+veltor-security.workspace = true
+veltor-i18n.workspace = true

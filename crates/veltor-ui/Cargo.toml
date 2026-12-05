@@ -1,0 +1,12 @@
+[package]
+name = "veltor-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Ratatui views, layout, command palette and input modes."
+
+[dependencies]
+veltor-core.workspace = true
+veltor-events.workspace = true

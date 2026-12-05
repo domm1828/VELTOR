@@ -1,0 +1,13 @@
+[package]
+name = "veltor-terminal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Local PTY sessions, VT parsing, scrollback and output sanitization."
+
+[dependencies]
+veltor-core.workspace = true
+veltor-events.workspace = true
+veltor-platform.workspace = true

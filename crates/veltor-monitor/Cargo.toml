@@ -1,0 +1,13 @@
+[package]
+name = "veltor-monitor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Local and remote system metrics."
+
+[dependencies]
+veltor-core.workspace = true
+veltor-events.workspace = true
+veltor-platform.workspace = true

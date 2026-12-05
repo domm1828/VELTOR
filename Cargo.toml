@@ -1,0 +1,64 @@
+# VELTOR — workspace raíz
+# Un entorno de desarrollo (Developer Operating Environment) para la terminal.
+# La definición de cada crate vive en crates/<nombre> y apps/veltor-cli.
+#
+# Reglas de dependencia entre crates: ver docs/decisions/0004-crate-dependency-graph.md
+# (deriva de la tabla de la sección 7 del plan maestro, resuelta para ser acíclica).
+
+[workspace]
+resolver = "2"
+members = [
+    "apps/veltor-cli",
+    "crates/veltor-events",
+    "crates/veltor-platform",
+    "crates/veltor-storage",
+    "crates/veltor-security",
+    "crates/veltor-i18n",
+    "crates/veltor-core",
+    "crates/veltor-ui",
+    "crates/veltor-terminal",
+    "crates/veltor-files",
+    "crates/veltor-editor",
+    "crates/veltor-git",
+    "crates/veltor-monitor",
+    "crates/veltor-ssh",
+    "crates/veltor-context",
+    "crates/veltor-mcp",
+    "crates/veltor-ai",
+]
+
+# Metadatos compartidos: cada crate los hereda con `.workspace = true`.
+[workspace.package]
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.74"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/domm1828/VELTOR"
+homepage = "https://github.com/domm1828/VELTOR"
+authors = ["VELTOR contributors"]
+
+# Dependencias compartidas del workspace. Se agregan a medida que cada fase las
+# necesita; en Fase 0 el esqueleto compila sin dependencias de terceros.
+[workspace.dependencies]
+# Crates internos (referenciados por path para que el grafo sea explícito).
+veltor-events = { path = "crates/veltor-events", version = "0.0.0" }
+veltor-platform = { path = "crates/veltor-platform", version = "0.0.0" }
+veltor-storage = { path = "crates/veltor-storage", version = "0.0.0" }
+veltor-security = { path = "crates/veltor-security", version = "0.0.0" }
+veltor-i18n = { path = "crates/veltor-i18n", version = "0.0.0" }
+veltor-core = { path = "crates/veltor-core", version = "0.0.0" }
+veltor-ui = { path = "crates/veltor-ui", version = "0.0.0" }
+veltor-terminal = { path = "crates/veltor-terminal", version = "0.0.0" }
+veltor-files = { path = "crates/veltor-files", version = "0.0.0" }
+veltor-editor = { path = "crates/veltor-editor", version = "0.0.0" }
+veltor-git = { path = "crates/veltor-git", version = "0.0.0" }
+veltor-monitor = { path = "crates/veltor-monitor", version = "0.0.0" }
+veltor-ssh = { path = "crates/veltor-ssh", version = "0.0.0" }
+veltor-context = { path = "crates/veltor-context", version = "0.0.0" }
+veltor-mcp = { path = "crates/veltor-mcp", version = "0.0.0" }
+veltor-ai = { path = "crates/veltor-ai", version = "0.0.0" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true

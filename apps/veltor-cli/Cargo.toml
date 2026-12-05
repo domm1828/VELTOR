@@ -1,0 +1,16 @@
+[package]
+name = "veltor-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "VELTOR — a Developer Operating Environment for the terminal."
+
+[[bin]]
+name = "veltor"
+path = "src/main.rs"
+
+[dependencies]
+veltor-core.workspace = true
+veltor-ui.workspace = true

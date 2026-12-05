@@ -1,0 +1,38 @@
+name: Release
+
+# Placeholder release pipeline (Phase 7, issue #27).
+#
+# Final releases are produced with cargo-dist (installers, .deb, .rpm, Homebrew,
+# winget, Scoop, AUR), with signing and notarization for Windows/macOS, plus
+# checksums and an SBOM. This workflow is intentionally minimal until then: it
+# only builds release binaries when a version tag is pushed, so tagging works
+# end-to-end before the full pipeline is wired.
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p veltor-cli
+      - uses: actions/upload-artifact@v4
+        with:
+          name: veltor-${{ matrix.os }}
+          path: |
+            target/release/veltor
+            target/release/veltor.exe
+          if-no-files-found: ignore

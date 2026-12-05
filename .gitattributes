@@ -1,0 +1,10 @@
+# Normalize line endings: store everything as LF in the repository so builds and
+# shell scripts behave identically on Windows, Linux and macOS.
+* text=auto eol=lf
+
+# Binary files git should not touch.
+*.png binary
+*.jpg binary
+*.ico binary
+*.gz binary
+*.zip binary

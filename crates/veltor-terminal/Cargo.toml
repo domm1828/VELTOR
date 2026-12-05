@@ -8,6 +8,6 @@ repository.workspace = true
 description = "Local PTY sessions, VT parsing, scrollback and output sanitization."
 
 [dependencies]
-veltor-core.workspace = true
-veltor-events.workspace = true
-veltor-platform.workspace = true
+anyhow = "1.0.105"
+portable-pty = "0.9.0"
+vt100 = "0.18.1"

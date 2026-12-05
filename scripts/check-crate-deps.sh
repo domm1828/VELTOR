@@ -21,8 +21,11 @@ declare -A ALLOWED=(
   [veltor-context]="veltor-core veltor-git veltor-files veltor-security"
   [veltor-mcp]="veltor-core veltor-events veltor-security"
   [veltor-ai]="veltor-core veltor-events veltor-security veltor-context"
-  [veltor-cli]="veltor-core veltor-ui"
 )
+
+# The binary is the composition root: it may depend on any veltor crate it
+# wires together. Only the library crates in crates/ are subject to the
+# allowed-edge rule. See ADR 0004.
 
 fail=0
 
@@ -48,7 +51,7 @@ check_manifest () {
 }
 
 shopt -s nullglob
-for manifest in crates/*/Cargo.toml apps/*/Cargo.toml; do
+for manifest in crates/*/Cargo.toml; do
   check_manifest "$manifest"
 done
 

@@ -40,7 +40,12 @@ The resulting allowed graph (a DAG):
 | `veltor-context` | core, git, files, security |
 | `veltor-mcp` | core, events, security |
 | `veltor-ai` | core, events, security, context |
-| `veltor-cli` (app) | core, ui (+ wiring of the modules it launches) |
+| `veltor-cli` (app) | any veltor crate — it is the composition root |
+
+The binary in `apps/` is the composition root: it wires modules together and
+is therefore allowed to depend on any `veltor-*` crate. The allowed-edge rule
+(and `scripts/check-crate-deps.sh`) applies only to the library crates in
+`crates/`. Cargo still rejects cycles everywhere.
 
 ## Consequences
 

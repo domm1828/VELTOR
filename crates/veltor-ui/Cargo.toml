@@ -8,5 +8,6 @@ repository.workspace = true
 description = "Ratatui views, layout, command palette and input modes."
 
 [dependencies]
-veltor-core.workspace = true
-veltor-events.workspace = true
+crossterm = "0.29.0"
+ratatui = "0.30.2"
+vt100 = "0.18.1"

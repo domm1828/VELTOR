@@ -7,8 +7,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Interactive terminal spike (Phase 0): local PTY sessions via `portable-pty`
+  (ConPTY on Windows) with a `vt100` parser, rendered cell-by-cell in a Ratatui
+  TUI, and a panic hook that restores the terminal on crash. `veltor` launches
+  it; `Ctrl+Q` quits, every other key goes to the shell.
 - Cargo workspace scaffolding with the `veltor-*` crates and the `veltor-cli`
   binary, wired to an acyclic dependency graph (Phase 0).
+- Cargo.lock committed for reproducible builds.
 - `deny.toml` for license/advisory/source control via `cargo-deny`.
 - CI matrix (Windows, Linux, macOS): fmt, clippy `-D warnings`, build, test.
 - Security workflow: `cargo-audit` and `cargo-deny`.

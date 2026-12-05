@@ -8,6 +8,3 @@ repository.workspace = true
 description = "Model Context Protocol client and per-tool permissioning."
 
 [dependencies]
-veltor-core.workspace = true
-veltor-events.workspace = true
-veltor-security.workspace = true

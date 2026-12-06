@@ -7,6 +7,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Configuration, persistence and i18n (Phase 1): a versioned TOML config with
+  forward migrations that stores only keyring references, never secret values
+  (owner-only permissions on Unix); a bundled-SQLite store for profiles,
+  preferences and history that survives across runs; and an i18n catalog
+  (English default, Spanish available) with English-then-key fallback, wired
+  into the CLI (`VELTOR_LANG` selects the language). `veltor doctor` now also
+  checks SQLite.
 - Core runtime (Phase 1): global `AppState`, the command → state → event loop
   (`Core`/`CoreHandle` over Tokio) that the UI drives without touching state
   directly, session restore via a `SessionStore` trait (JSON-file store now,

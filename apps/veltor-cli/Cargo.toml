@@ -18,6 +18,7 @@ ratatui = "0.30.2"
 veltor-core.workspace = true
 veltor-ui.workspace = true
 veltor-terminal.workspace = true
+veltor-files.workspace = true
 veltor-git.workspace = true
 veltor-security.workspace = true
 tracing = "0.1.44"

@@ -7,15 +7,23 @@
 //! Phase 1 (issue #4): `doctor` now runs real checks by assembling probes from
 //! each crate (this binary is the composition root, so it may depend on them),
 //! and the TUI initialises redacting file logging.
+//!
+//! Phase 2 (issue #8): the TUI gains a file-explorer overlay (`Ctrl+G` then
+//! `e`) backed by `veltor-files` — a workspace-confined directory tree that
+//! honors `.gitignore`, with a bounded text preview of the selected file.
 
 use std::env;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::Modifier;
+use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::{DefaultTerminal, Frame};
+use veltor_files::{list_dir, preview_text, Entry, TextPreview, TreeConfig, Workspace};
 use veltor_i18n::{I18n, Lang};
 use veltor_terminal::{PtySession, SessionConfig, SessionManager};
 use veltor_ui::input::Action;
@@ -70,9 +78,9 @@ fn print_help() {
     println!("    -h, --help     Print this help");
     println!("    -V, --version  Print the version");
     println!();
-    println!("In the TUI, press Ctrl+G for commands: 'p' palette, 'c' new tab,");
-    println!("'n'/'b' next/prev tab, 'x' close tab, PgUp/PgDn scroll, 'q' quit.");
-    println!("Every other key goes to the shell.");
+    println!("In the TUI, press Ctrl+G for commands: 'p' palette, 'e' file explorer,");
+    println!("'c' new tab, 'n'/'b' next/prev tab, 'x' close tab, PgUp/PgDn scroll,");
+    println!("'q' quit. Every other key goes to the shell.");
 }
 
 /// Run the environment diagnostics. Exit code is 0 unless a check fails.
@@ -157,6 +165,7 @@ fn run_tui() -> Result<ExitCode> {
 enum Overlay {
     None,
     Palette,
+    Explorer,
 }
 
 /// The interactive TUI: terminal sessions shown as tabs, plus VELTOR's
@@ -169,6 +178,8 @@ struct App {
     palette: CommandPalette,
     theme: Theme,
     overlay: Overlay,
+    /// The file-explorer state, present while the explorer overlay is open.
+    explorer: Option<Explorer>,
     hint: String,
     /// Last known terminal body size (cols, rows), excluding tab/status bars.
     size: (u16, u16),
@@ -196,6 +207,7 @@ impl App {
             palette: CommandPalette::new(palette_items()),
             theme: Theme::default(),
             overlay: Overlay::None,
+            explorer: None,
             hint: default_hint(),
             size: (cols, rows),
             next_tab: 2,
@@ -240,9 +252,16 @@ impl App {
     /// Route a key press: to the palette if it is open, otherwise through the
     /// input state machine (terminal vs command mode).
     fn on_key(&mut self, key: KeyEvent) -> Result<()> {
-        if self.overlay == Overlay::Palette {
-            self.on_palette_key(key);
-            return Ok(());
+        match self.overlay {
+            Overlay::Palette => {
+                self.on_palette_key(key);
+                return Ok(());
+            }
+            Overlay::Explorer => {
+                self.on_explorer_key(key);
+                return Ok(());
+            }
+            Overlay::None => {}
         }
         match self.router.handle(&key) {
             Routed::Forward => {
@@ -253,7 +272,9 @@ impl App {
                 }
             }
             Routed::EnteredCommand => {
-                self.hint = "p palette · c/n/b/x tabs · PgUp/PgDn scroll · q quit · Esc".to_owned();
+                self.hint =
+                    "p palette · e explorer · c/n/b/x tabs · PgUp/PgDn scroll · q quit · Esc"
+                        .to_owned();
             }
             Routed::ExitedCommand => self.hint = default_hint(),
             Routed::Fire(action) => self.apply_action(action)?,
@@ -291,7 +312,8 @@ impl App {
             }
             Action::Help => {
                 self.hint =
-                    "Ctrl+G then: p palette · c/n/b/x tabs · PgUp/PgDn scroll · q quit".to_owned();
+                    "Ctrl+G then: p palette · e explorer · c/n/b/x tabs · PgUp/PgDn scroll · q quit"
+                        .to_owned();
             }
             Action::Quit => self.should_quit = true,
             Action::NewSession => self.new_session()?,
@@ -318,7 +340,7 @@ impl App {
                     s.scroll_down(5);
                 }
             }
-            Action::FocusExplorer => self.focus("Explorer"),
+            Action::FocusExplorer => self.open_explorer(),
             Action::FocusGit => self.focus("Git"),
             Action::FocusTerminal => self.focus("Terminal"),
             Action::FocusAgents => self.focus("Agents"),
@@ -348,7 +370,7 @@ impl App {
             "help" => {
                 let _ = self.apply_action(Action::Help);
             }
-            "focus-explorer" => self.focus("Explorer"),
+            "focus-explorer" => self.open_explorer(),
             "focus-git" => self.focus("Git"),
             "focus-terminal" => self.focus("Terminal"),
             "focus-monitor" => self.focus("Monitor"),
@@ -381,6 +403,37 @@ impl App {
         self.hint = format!("Focus: {panel} (panels land with the layout work)");
     }
 
+    /// Open the file-explorer overlay rooted at the current working directory.
+    fn open_explorer(&mut self) {
+        match Explorer::open() {
+            Ok(explorer) => {
+                self.explorer = Some(explorer);
+                self.overlay = Overlay::Explorer;
+                self.hint = "↑↓ move · Enter open/preview · ← parent · Esc close".to_owned();
+            }
+            Err(err) => self.hint = format!("Explorer unavailable: {err}"),
+        }
+    }
+
+    fn on_explorer_key(&mut self, key: KeyEvent) {
+        let Some(explorer) = self.explorer.as_mut() else {
+            self.overlay = Overlay::None;
+            return;
+        };
+        match key.code {
+            KeyCode::Esc => {
+                self.overlay = Overlay::None;
+                self.explorer = None;
+                self.hint = default_hint();
+            }
+            KeyCode::Up => explorer.select_prev(),
+            KeyCode::Down => explorer.select_next(),
+            KeyCode::Enter => explorer.activate(),
+            KeyCode::Left | KeyCode::Backspace => explorer.ascend(),
+            _ => {}
+        }
+    }
+
     fn draw(&self, frame: &mut Frame) {
         let area = frame.area();
         if !veltor_ui::chrome::fits_minimum(area) {
@@ -410,10 +463,72 @@ impl App {
         let hint = self.status_hint();
         veltor_ui::render_status_bar(frame, status_area, self.router.mode(), self.theme, &hint);
 
-        if self.overlay == Overlay::Palette {
-            let rect = veltor_ui::centered_rect(area, 52, 12);
-            veltor_ui::render_palette(frame, rect, &self.palette, self.theme);
+        match self.overlay {
+            Overlay::Palette => {
+                let rect = veltor_ui::centered_rect(area, 52, 12);
+                veltor_ui::render_palette(frame, rect, &self.palette, self.theme);
+            }
+            Overlay::Explorer => self.draw_explorer(frame, area),
+            Overlay::None => {}
         }
+    }
+
+    /// Render the file-explorer overlay: a directory listing on the left and a
+    /// bounded text preview of the selected file on the right.
+    fn draw_explorer(&self, frame: &mut Frame, area: Rect) {
+        let Some(explorer) = self.explorer.as_ref() else {
+            return;
+        };
+        let styles = self.theme.styles();
+        let width = (area.width * 8 / 10).clamp(48.min(area.width), area.width);
+        let height = (area.height * 8 / 10).clamp(12.min(area.height), area.height);
+        let rect = veltor_ui::centered_rect(area, width, height);
+
+        frame.render_widget(Clear, rect);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(styles.palette_border)
+            .title(format!(" Explorer  {} ", explorer.status));
+        let inner = block.inner(rect);
+        frame.render_widget(block, rect);
+
+        let [list_area, preview_area] =
+            Layout::horizontal([Constraint::Percentage(45), Constraint::Percentage(55)])
+                .areas(inner);
+
+        let items: Vec<ListItem> = explorer
+            .entries
+            .iter()
+            .map(|e| {
+                let marker = if e.is_dir { "▸ " } else { "  " };
+                let suffix = if e.is_dir { "/" } else { "" };
+                ListItem::new(format!("{marker}{}{suffix}", e.name))
+            })
+            .collect();
+        let list = List::new(items)
+            .style(styles.palette_item)
+            .highlight_style(styles.palette_selected.add_modifier(Modifier::BOLD));
+        let mut state = ListState::default();
+        if !explorer.entries.is_empty() {
+            state.select(Some(explorer.selected));
+        }
+        frame.render_stateful_widget(list, list_area, &mut state);
+
+        let preview = match &explorer.preview {
+            Some(p) if p.binary => "[binary file]".to_owned(),
+            Some(p) => {
+                let mut text = p.text.clone();
+                if p.truncated {
+                    text.push_str("\n… [truncated]");
+                }
+                text
+            }
+            None => "Enter to preview a file.".to_owned(),
+        };
+        let para = Paragraph::new(preview)
+            .style(styles.palette_item)
+            .wrap(Wrap { trim: false });
+        frame.render_widget(para, preview_area);
     }
 
     /// The status-bar hint, annotated with the scrollback offset when scrolled.
@@ -423,6 +538,109 @@ impl App {
                 format!("{}  [scroll -{}]", self.hint, s.scroll_offset())
             }
             _ => self.hint.clone(),
+        }
+    }
+}
+
+/// The file-explorer overlay state: a confined [`Workspace`] rooted at the
+/// current working directory, the directory currently being viewed, its listing
+/// and the selected entry. Navigation never leaves the workspace — `ascend`
+/// stops at the root and every path goes through [`Workspace::resolve`].
+struct Explorer {
+    ws: Workspace,
+    dir: PathBuf,
+    entries: Vec<Entry>,
+    selected: usize,
+    cfg: TreeConfig,
+    preview: Option<TextPreview>,
+    /// The current directory shown in the overlay title (relative to the root).
+    status: String,
+}
+
+impl Explorer {
+    fn open() -> Result<Explorer> {
+        let cwd = std::env::current_dir()?;
+        let ws = Workspace::new(&cwd)?;
+        let dir = ws.root().to_path_buf();
+        let mut explorer = Explorer {
+            ws,
+            dir,
+            entries: Vec::new(),
+            selected: 0,
+            cfg: TreeConfig::default(),
+            preview: None,
+            status: String::new(),
+        };
+        explorer.reload();
+        Ok(explorer)
+    }
+
+    fn reload(&mut self) {
+        self.preview = None;
+        match list_dir(&self.ws, &self.dir, &self.cfg) {
+            Ok(entries) => {
+                self.entries = entries;
+                if self.selected >= self.entries.len() {
+                    self.selected = self.entries.len().saturating_sub(1);
+                }
+                self.status = self.rel_display();
+            }
+            Err(err) => {
+                self.entries.clear();
+                self.selected = 0;
+                self.status = format!("error: {err}");
+            }
+        }
+    }
+
+    /// The current directory relative to the workspace root, for the title.
+    fn rel_display(&self) -> String {
+        let rel = self.dir.strip_prefix(self.ws.root()).unwrap_or(&self.dir);
+        let shown = rel.to_string_lossy().replace('\\', "/");
+        if shown.is_empty() {
+            "/".to_owned()
+        } else {
+            format!("/{shown}")
+        }
+    }
+
+    fn select_next(&mut self) {
+        if !self.entries.is_empty() && self.selected + 1 < self.entries.len() {
+            self.selected += 1;
+        }
+    }
+
+    fn select_prev(&mut self) {
+        self.selected = self.selected.saturating_sub(1);
+    }
+
+    /// Enter a directory, or load a bounded preview of a file.
+    fn activate(&mut self) {
+        let Some(entry) = self.entries.get(self.selected) else {
+            return;
+        };
+        if entry.is_dir {
+            self.dir = entry.path.clone();
+            self.selected = 0;
+            self.reload();
+        } else {
+            let path = entry.path.clone();
+            match preview_text(&self.ws, &path, 16 * 1024) {
+                Ok(preview) => self.preview = Some(preview),
+                Err(err) => self.status = format!("preview error: {err}"),
+            }
+        }
+    }
+
+    /// Go up one directory, never past the workspace root.
+    fn ascend(&mut self) {
+        if self.dir == *self.ws.root() {
+            return;
+        }
+        if let Some(parent) = self.dir.parent() {
+            self.dir = parent.to_path_buf();
+            self.selected = 0;
+            self.reload();
         }
     }
 }

@@ -8,3 +8,4 @@ repository.workspace = true
 description = "SSH and SFTP: profiles, host keys, tunnels and remote sessions."
 
 [dependencies]
+russh = { version = "0.63.1", default-features = false, features = ["ring", "flate2", "rsa"] }

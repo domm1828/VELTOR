@@ -7,6 +7,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Core viability spikes (Phase 0): local CPU/memory metrics (`sysinfo`), Git
+  working-tree status and staging (`git2`, vendored libgit2, no external `git`),
+  OS keystore access (`keyring`), and SSH host-key verification policy plus
+  SHA-256 fingerprinting (`russh` on the `ring` backend, which builds on
+  Windows/Linux/macOS without requiring NASM).
 - Interactive terminal spike (Phase 0): local PTY sessions via `portable-pty`
   (ConPTY on Windows) with a `vt100` parser, rendered cell-by-cell in a Ratatui
   TUI, and a panic hook that restores the terminal on crash. `veltor` launches

@@ -7,6 +7,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Everyday Git flow (Phase 2): a native Git engine (`veltor-git`, via `git2`)
+  with repository detection, working-tree status, per-file staging/unstaging and
+  diff, commit history, local branches with checkout, and a basic stash. Every
+  potentially destructive action (checkout, stash pop/drop, branch delete, file
+  discard) is refused without confirmation and carries the **exact `git`
+  command** it stands for, for the confirmation dialog. Wired into the TUI as a
+  Git overlay (`Ctrl+G` then `g`) showing status with live stage/unstage,
+  recent history and local branches.
 - File explorer (Phase 2): a workspace-confined file engine (`veltor-files`).
   Every caller path goes through a single choke point that rejects escapes via
   `..` and via symlinks that point out of the open root. The tree lists one

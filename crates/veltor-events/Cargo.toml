@@ -8,3 +8,7 @@ repository.workspace = true
 description = "Internal event types and the event-bus contract."
 
 [dependencies]
+tokio = { version = "1.54.1", default-features = false, features = ["sync"] }
+
+[dev-dependencies]
+tokio = { version = "1.54.1", default-features = false, features = ["macros", "rt", "time", "sync"] }

@@ -7,6 +7,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Core runtime (Phase 1): global `AppState`, the command → state → event loop
+  (`Core`/`CoreHandle` over Tokio) that the UI drives without touching state
+  directly, session restore via a `SessionStore` trait (JSON-file store now,
+  SQLite later), a generic internal event `Bus`, redacting rotated file logging
+  (`tracing` + `tracing-appender`; secrets masked by `veltor-security::redact`),
+  and a real `veltor doctor` that checks PTY, Git, the SSH agent, the OS
+  keyring, CLI agents and terminal support with a useful exit code.
 - Core viability spikes (Phase 0): local CPU/memory metrics (`sysinfo`), Git
   working-tree status and staging (`git2`, vendored libgit2, no external `git`),
   OS keystore access (`keyring`), and SSH host-key verification policy plus

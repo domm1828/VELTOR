@@ -168,9 +168,29 @@ fn default_shell() -> String {
     }
 }
 
+/// Probe that a pseudo-terminal can be allocated on this platform (ConPTY on
+/// Windows, a Unix PTY elsewhere), for `veltor doctor`. Opens and immediately
+/// closes a PTY pair; no shell is spawned.
+pub fn probe_pty() -> Result<(), String> {
+    native_pty_system()
+        .openpty(PtySize {
+            rows: 24,
+            cols: 80,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .map(|_pair| ())
+        .map_err(|err| err.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pty_can_be_allocated() {
+        probe_pty().expect("a PTY should be allocatable on CI runners");
+    }
 
     #[test]
     fn crate_name_is_set() {

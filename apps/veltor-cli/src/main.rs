@@ -2,7 +2,11 @@
 //!
 //! Phase 0 spike (issues #1, #2): wires the workspace together and launches a
 //! minimal interactive TUI that runs the local shell in a PTY, rendered with
-//! Ratatui. Also exposes `--version`, `--help` and a placeholder `doctor`.
+//! Ratatui. Also exposes `--version`, `--help` and `doctor`.
+//!
+//! Phase 1 (issue #4): `doctor` now runs real checks by assembling probes from
+//! each crate (this binary is the composition root, so it may depend on them),
+//! and the TUI initialises redacting file logging.
 
 use std::env;
 use std::process::ExitCode;
@@ -54,7 +58,7 @@ fn print_help() {
     println!();
     println!("COMMANDS:");
     println!("    tui            Launch the interactive terminal (default)");
-    println!("    doctor         Diagnose the environment (placeholder, see issue #4)");
+    println!("    doctor         Diagnose the environment (PTY, Git, keyring, SSH, agents)");
     println!();
     println!("OPTIONS:");
     println!("    -h, --help     Print this help");
@@ -63,26 +67,72 @@ fn print_help() {
     println!("In the TUI, press Ctrl+Q to quit. Every other key goes to the shell.");
 }
 
+/// Run the environment diagnostics. Exit code is 0 unless a check fails.
 fn doctor() -> ExitCode {
+    use veltor_core::doctor::{self, CheckResult, CheckStatus, Report};
+    use veltor_security::KeyringStatus;
+
+    let mut report = Report::new();
+
+    // PTY / ConPTY — required for the terminal panel.
+    report.push(match veltor_terminal::probe_pty() {
+        Ok(()) => CheckResult::ok("pty", "a pseudo-terminal can be allocated"),
+        Err(err) => CheckResult::fail("pty", format!("cannot allocate a PTY: {err}")),
+    });
+
+    // Git — vendored libgit2, always present.
+    report.push(CheckResult::ok(
+        "git",
+        format!("libgit2 {}", veltor_git::libgit2_version()),
+    ));
+
+    // SSH agent (env-based check lives in core).
+    report.push(doctor::check_ssh_agent());
+
+    // Keyring — absent on headless machines, so a miss is a warning, not a fail.
+    report.push(match veltor_security::probe_keyring() {
+        KeyringStatus::Available => CheckResult::ok("keyring", "OS keystore reachable"),
+        KeyringStatus::Unavailable(why) => {
+            CheckResult::warn("keyring", format!("keystore not reachable: {why}"))
+        }
+    });
+
+    report.push(doctor::check_cli_agents());
+    report.push(doctor::check_terminal());
+
     println!("veltor doctor — environment diagnostics");
     println!();
-    println!("  [pending] PTY / ConPTY");
-    println!("  [pending] Git");
-    println!("  [pending] SSH agent");
-    println!("  [pending] keyring");
-    println!("  [pending] CLI agents (Claude Code, Codex, Gemini)");
-    println!("  [pending] terminal support");
+    for result in &report.results {
+        println!(
+            "  [{:>4}] {:<11} {}",
+            result.status.label(),
+            result.name,
+            result.detail
+        );
+    }
     println!();
-    println!("Not implemented yet — tracked by issue #4 (Phase 1).");
-    ExitCode::SUCCESS
+    match report.worst() {
+        CheckStatus::Ok => println!("All checks passed."),
+        CheckStatus::Warn => println!("Completed with warnings."),
+        CheckStatus::Fail => println!("Some checks failed."),
+    }
+
+    ExitCode::from(report.exit_code() as u8)
 }
 
 /// Set up the terminal, run the event loop, and restore on exit.
 fn run_tui() -> Result<ExitCode> {
+    // Best-effort redacting file logging; failure must not block the TUI.
+    let _log_guard = veltor_core::logging::default_log_dir()
+        .and_then(veltor_core::logging::init_file_logging)
+        .ok();
+    tracing::info!("veltor {VERSION} starting TUI");
+
     veltor_ui::install_panic_hook();
     let mut terminal = ratatui::init();
     let result = tui_loop(&mut terminal);
     ratatui::restore();
+    tracing::info!("veltor TUI stopped");
     result?;
     Ok(ExitCode::SUCCESS)
 }

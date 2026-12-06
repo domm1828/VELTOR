@@ -7,6 +7,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- File explorer (Phase 2): a workspace-confined file engine (`veltor-files`).
+  Every caller path goes through a single choke point that rejects escapes via
+  `..` and via symlinks that point out of the open root. The tree lists one
+  level at a time (so huge repos never walk up front), honors `.gitignore` and
+  excludes heavy build/vendor dirs (`node_modules`, `target`, `.git`, `dist`)
+  by default. Name search (fuzzy) and content search both run on a cancellable
+  background thread so a large repo never blocks the UI, and destructive file
+  operations (delete, overwrite) are refused without explicit confirmation.
+  Wired into the TUI as an explorer overlay (`Ctrl+G` then `e`) with a bounded
+  text preview of the selected file.
 - Local terminal engine (Phase 1): terminal output is treated as untrusted and
   sanitized before the VT parser — OSC 52 clipboard *reads* are always rejected,
   *writes* are gated (off by default), and a per-sequence size cap stops an

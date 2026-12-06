@@ -31,3 +31,8 @@ jobs:
       - uses: rustsec/audit-check@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+          # RUSTSEC-2026-0495: russh's agent *server* can sign with
+          # confirm-constrained keys without calling Agent::confirm. VELTOR is
+          # an SSH client and exposes no agent server, so it does not apply.
+          # Kept in sync with deny.toml's [advisories] ignore list.
+          ignore: RUSTSEC-2026-0495

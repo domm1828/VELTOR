@@ -226,6 +226,27 @@ impl Session {
         })
     }
 
+    /// Open a new session channel (for a subsystem such as SFTP).
+    pub async fn open_channel(&self) -> Result<russh::Channel<russh::client::Msg>, SshError> {
+        Ok(self.handle.channel_open_session().await?)
+    }
+
+    /// Open an interactive remote shell with a PTY of the given size. The
+    /// caller bridges the returned channel's byte stream to the terminal UI
+    /// (the same multiplexer the local PTY uses).
+    pub async fn shell(
+        &self,
+        cols: u32,
+        rows: u32,
+    ) -> Result<russh::Channel<russh::client::Msg>, SshError> {
+        let channel = self.handle.channel_open_session().await?;
+        channel
+            .request_pty(false, "xterm-256color", cols, rows, 0, 0, &[])
+            .await?;
+        channel.request_shell(false).await?;
+        Ok(channel)
+    }
+
     /// Close the session.
     pub async fn disconnect(&mut self) {
         let _ = self

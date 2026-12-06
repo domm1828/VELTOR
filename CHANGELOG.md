@@ -7,6 +7,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Advanced editor (Phase 3): the editor's text structure is now a **rope**
+  (`ropey`), so edits and line lookups stay cheap on large files and undo/redo
+  snapshots are nearly free. **Several files open at once** as tabs
+  (`Ctrl+O` to open another via the explorer, `Ctrl+←/→` to switch,
+  `Ctrl+W` to close). **Syntax highlighting** with Tree-sitter for the priority
+  languages (Rust, JSON), rendered with fixed, theme-independent colors.
+  **Initial LSP support**: a minimal client (`Content-Length` framing, JSON-RPC
+  request builders and parsers for `publishDiagnostics` and
+  `textDocument/definition`) that drives a real language server (e.g.
+  `rust-analyzer`) over stdio — the protocol layer is unit-tested without a
+  server.
 - Built-in editor (Phase 3): a lightweight editor (`veltor-editor`) for quick,
   safe edits — a multi-line buffer with undo/redo and search, **crash-safe
   atomic save** (same-directory temp file plus rename, so a failure never

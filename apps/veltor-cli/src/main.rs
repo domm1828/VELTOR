@@ -34,11 +34,14 @@ use std::time::Duration;
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Position, Rect};
-use ratatui::style::Modifier;
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::{DefaultTerminal, Frame};
-use veltor_editor::{editor_command, resolve_editor, Document, EditBuffer, FileWatcher};
+use veltor_editor::{
+    editor_command, resolve_editor, Document, FileWatcher, HighlightKind, HighlightSpan, Language,
+    RopeBuffer, SyntaxHighlighter,
+};
 use veltor_files::{list_dir, preview_text, Entry, TextPreview, TreeConfig, Workspace};
 use veltor_git::{BranchInfo, CommitInfo, Repo, ToolSearch};
 use veltor_i18n::{I18n, Lang};
@@ -536,8 +539,14 @@ impl App {
         }
         match key.code {
             KeyCode::Esc => {
-                self.overlay = Overlay::None;
                 self.explorer = None;
+                // If the editor is open underneath (explorer was opened from it
+                // to add a tab), return to it instead of the terminal.
+                self.overlay = if self.editor.is_some() {
+                    Overlay::Editor
+                } else {
+                    Overlay::None
+                };
                 self.hint = default_hint();
             }
             KeyCode::Up => {
@@ -582,11 +591,16 @@ impl App {
         (!entry.is_dir).then(|| entry.path.clone())
     }
 
-    /// Open `path` in VELTOR's built-in editor.
+    /// Open `path` in VELTOR's built-in editor: a new tab if the editor is
+    /// already open, otherwise a fresh editor.
     fn open_editor(&mut self, path: &Path) {
-        match Editor::open(path) {
-            Ok(editor) => {
-                self.editor = Some(editor);
+        let result = if let Some(editor) = self.editor.as_mut() {
+            editor.add_tab(path)
+        } else {
+            Editor::open(path).map(|editor| self.editor = Some(editor))
+        };
+        match result {
+            Ok(()) => {
                 self.explorer = None;
                 self.overlay = Overlay::Editor;
                 self.hint = default_hint();
@@ -627,8 +641,8 @@ impl App {
                 }
                 return;
             }
-            let dirty = self.editor.as_ref().is_some_and(|e| e.buffer.is_dirty());
-            let armed = self.editor.as_ref().is_some_and(|e| e.confirm_close);
+            let dirty = self.editor.as_ref().is_some_and(Editor::is_dirty);
+            let armed = self.editor.as_ref().is_some_and(Editor::confirm_close);
             if dirty && !armed {
                 if let Some(e) = self.editor.as_mut() {
                     e.arm_close();
@@ -654,19 +668,37 @@ impl App {
                 }
                 KeyCode::Char('z') => {
                     if let Some(e) = self.editor.as_mut() {
-                        e.buffer.undo();
-                        e.after_edit();
+                        e.undo();
                     }
                 }
                 KeyCode::Char('y') | KeyCode::Char('r') => {
                     if let Some(e) = self.editor.as_mut() {
-                        e.buffer.redo();
-                        e.after_edit();
+                        e.redo();
                     }
                 }
                 KeyCode::Char('f') => {
                     if let Some(e) = self.editor.as_mut() {
                         e.start_search();
+                    }
+                }
+                // Open another file in a new tab (via the explorer).
+                KeyCode::Char('o') => self.open_explorer(),
+                // Switch tabs.
+                KeyCode::Right => {
+                    if let Some(e) = self.editor.as_mut() {
+                        e.next_tab();
+                    }
+                }
+                KeyCode::Left => {
+                    if let Some(e) = self.editor.as_mut() {
+                        e.prev_tab();
+                    }
+                }
+                // Close the active tab, or the editor if it was the last one.
+                KeyCode::Char('w') => {
+                    let empty = self.editor.as_mut().is_some_and(Editor::close_tab);
+                    if empty {
+                        self.close_editor();
                     }
                 }
                 _ => {}
@@ -792,23 +824,54 @@ impl App {
             return;
         };
         let styles = self.theme.styles();
-        let [body, status] =
-            Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
+        let tab = editor.tab();
 
-        let lines = editor.buffer.lines();
-        let total = lines.len();
+        // A tab bar appears only when more than one file is open.
+        let tab_height = if editor.tabs.len() > 1 { 1 } else { 0 };
+        let [tabbar, body, status] = Layout::vertical([
+            Constraint::Length(tab_height),
+            Constraint::Min(1),
+            Constraint::Length(1),
+        ])
+        .areas(area);
+
+        if tab_height == 1 {
+            let mut chips: Vec<Span> = Vec::new();
+            for (i, t) in editor.tabs.iter().enumerate() {
+                let dirty = if t.buffer.is_dirty() { "*" } else { "" };
+                let label = format!(" {}{dirty} ", t.name());
+                let style = if i == editor.active {
+                    styles.palette_selected
+                } else {
+                    styles.palette_item
+                };
+                chips.push(Span::styled(label, style));
+                chips.push(Span::raw(" "));
+            }
+            frame.render_widget(Paragraph::new(Line::from(chips)), tabbar);
+        }
+
+        // Highlight the whole document once, then slice spans per visible line.
+        let text = tab.buffer.text();
+        let spans = match (&editor.highlighter, tab.lang) {
+            (Some(hl), Some(lang)) => hl.highlight(lang, &text).unwrap_or_default(),
+            _ => Vec::new(),
+        };
+
+        let total = tab.buffer.line_count();
         let num_width = total.to_string().len().max(3);
         let height = body.height as usize;
-        let cursor = editor.buffer.cursor();
+        let cursor = tab.buffer.cursor();
         let top = view_top(cursor.row, height, total);
 
         let mut rendered: Vec<Line> = Vec::with_capacity(height);
-        for (i, line) in lines.iter().enumerate().skip(top).take(height) {
+        for i in top..(top + height).min(total) {
             let gutter = format!("{:>num_width$} ", i + 1);
-            rendered.push(Line::from(vec![
-                Span::styled(gutter, styles.palette_border),
-                Span::raw(line.clone()),
-            ]));
+            let mut line_spans = vec![Span::styled(gutter, styles.palette_border)];
+            let line = tab.buffer.line_text(i);
+            let line_start = tab.buffer.line_start_byte(i);
+            line_spans.extend(highlight_line(line, line_start, &spans));
+            rendered.push(Line::from(line_spans));
         }
         frame.render_widget(Paragraph::new(rendered).style(styles.palette_item), body);
 
@@ -821,25 +884,26 @@ impl App {
             frame.set_cursor_position(Position::new(cx, cy));
         }
 
-        let name = editor
-            .doc
-            .path()
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "untitled".to_owned());
-        let dirty = if editor.buffer.is_dirty() { "*" } else { "" };
-        let warn = if editor.external_changed {
+        let name = tab.name();
+        let dirty = if tab.buffer.is_dirty() { "*" } else { "" };
+        let lang = match tab.lang {
+            Some(Language::Rust) => "  rust",
+            Some(Language::Json) => "  json",
+            None => "",
+        };
+        let warn = if tab.external_changed {
             "  ⚠ changed on disk (Ctrl+L reload)"
         } else {
             ""
         };
-        let message = if editor.message.is_empty() {
-            "Ctrl+S save · Ctrl+F find · Ctrl+Z/Y undo/redo · Esc close".to_owned()
+        let message = if tab.message.is_empty() {
+            "Ctrl+S save · Ctrl+F find · Ctrl+Z/Y undo · Ctrl+O open · Ctrl+←/→ tab · Esc close"
+                .to_owned()
         } else {
-            editor.message.clone()
+            tab.message.clone()
         };
         let status_line = format!(
-            " {name}{dirty}  Ln {}, Col {}{warn}   {message}",
+            " {name}{dirty}{lang}  Ln {}, Col {}{warn}   {message}",
             cursor.row + 1,
             cursor.col + 1
         );
@@ -1211,35 +1275,41 @@ impl GitPanel {
     }
 }
 
-/// The built-in editor state: a file-backed [`Document`], the in-memory
-/// [`EditBuffer`], and a `notify` watcher for external changes.
-struct Editor {
+/// One open file in the editor: a file-backed [`Document`], its in-memory
+/// [`RopeBuffer`], the detected [`Language`], and a `notify` watcher.
+struct EditorTab {
     doc: Document,
-    buffer: EditBuffer,
+    buffer: RopeBuffer,
+    lang: Option<Language>,
     watcher: Option<FileWatcher>,
     message: String,
-    searching: bool,
-    query: String,
     external_changed: bool,
     /// Armed by a first Esc when there are unsaved changes; a second Esc closes.
     confirm_close: bool,
 }
 
-impl Editor {
-    fn open(path: &Path) -> Result<Editor> {
+impl EditorTab {
+    fn open(path: &Path) -> Result<EditorTab> {
         let (doc, text) = Document::open(path)?;
         // Watching is best-effort; editing still works if it cannot be set up.
         let watcher = FileWatcher::new(path).ok();
-        Ok(Editor {
+        Ok(EditorTab {
             doc,
-            buffer: EditBuffer::from_str(&text),
+            buffer: RopeBuffer::from_str(&text),
+            lang: Language::from_path(path),
             watcher,
             message: String::new(),
-            searching: false,
-            query: String::new(),
             external_changed: false,
             confirm_close: false,
         })
+    }
+
+    fn name(&self) -> String {
+        self.doc
+            .path()
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "untitled".to_owned())
     }
 
     /// React to a watcher notification by confirming (via content fingerprint)
@@ -1268,7 +1338,7 @@ impl Editor {
     fn reload(&mut self) {
         match self.doc.reload() {
             Ok(text) => {
-                self.buffer = EditBuffer::from_str(&text);
+                self.buffer = RopeBuffer::from_str(&text);
                 self.external_changed = false;
                 self.message = "Reloaded from disk".to_owned();
             }
@@ -1276,33 +1346,134 @@ impl Editor {
         }
     }
 
-    fn after_edit(&mut self) {
-        self.confirm_close = false;
-    }
-
     fn arm_close(&mut self) {
         self.confirm_close = true;
         self.message = "Unsaved changes — Esc again to discard, Ctrl+S to save".to_owned();
+    }
+}
+
+/// The built-in editor: one or more open files ([`EditorTab`]s) with an active
+/// one, a shared Tree-sitter highlighter, and editor-wide search state.
+struct Editor {
+    tabs: Vec<EditorTab>,
+    active: usize,
+    searching: bool,
+    query: String,
+    /// Built once; `None` if the grammars failed to load (editing still works).
+    highlighter: Option<SyntaxHighlighter>,
+}
+
+impl Editor {
+    fn open(path: &Path) -> Result<Editor> {
+        Ok(Editor {
+            tabs: vec![EditorTab::open(path)?],
+            active: 0,
+            searching: false,
+            query: String::new(),
+            highlighter: SyntaxHighlighter::new().ok(),
+        })
+    }
+
+    /// Open `path` in a new tab (or focus it if already open).
+    fn add_tab(&mut self, path: &Path) -> Result<()> {
+        if let Some(i) = self.tabs.iter().position(|t| t.doc.path() == path) {
+            self.active = i;
+            return Ok(());
+        }
+        self.tabs.push(EditorTab::open(path)?);
+        self.active = self.tabs.len() - 1;
+        Ok(())
+    }
+
+    fn tab(&self) -> &EditorTab {
+        &self.tabs[self.active]
+    }
+
+    fn tab_mut(&mut self) -> &mut EditorTab {
+        &mut self.tabs[self.active]
+    }
+
+    fn next_tab(&mut self) {
+        if !self.tabs.is_empty() {
+            self.active = (self.active + 1) % self.tabs.len();
+        }
+    }
+
+    fn prev_tab(&mut self) {
+        if !self.tabs.is_empty() {
+            self.active = (self.active + self.tabs.len() - 1) % self.tabs.len();
+        }
+    }
+
+    /// Close the active tab. Returns `true` if the editor is now empty and
+    /// should be closed by the caller.
+    fn close_tab(&mut self) -> bool {
+        if self.tabs.len() <= 1 {
+            return true;
+        }
+        self.tabs.remove(self.active);
+        if self.active >= self.tabs.len() {
+            self.active = self.tabs.len() - 1;
+        }
+        false
+    }
+
+    fn poll_external_change(&mut self) {
+        self.tab_mut().poll_external_change();
+    }
+
+    fn save(&mut self) {
+        self.tab_mut().save();
+    }
+
+    fn reload(&mut self) {
+        self.tab_mut().reload();
+    }
+
+    fn is_dirty(&self) -> bool {
+        self.tab().buffer.is_dirty()
+    }
+
+    fn confirm_close(&self) -> bool {
+        self.tab().confirm_close
+    }
+
+    fn arm_close(&mut self) {
+        self.tab_mut().arm_close();
+    }
+
+    fn after_edit(&mut self) {
+        self.tab_mut().confirm_close = false;
+    }
+
+    fn undo(&mut self) {
+        self.tab_mut().buffer.undo();
+        self.after_edit();
+    }
+
+    fn redo(&mut self) {
+        self.tab_mut().buffer.redo();
+        self.after_edit();
     }
 
     fn start_search(&mut self) {
         self.searching = true;
         self.query.clear();
-        self.message = "Search: ".to_owned();
+        self.tab_mut().message = "Search: ".to_owned();
     }
 
     fn cancel_search(&mut self) {
         self.searching = false;
-        self.message.clear();
+        self.tab_mut().message.clear();
     }
 
     fn search_key(&mut self, code: KeyCode) {
         match code {
             KeyCode::Enter => {
                 let query = self.query.clone();
-                let found = self.buffer.search_next(&query);
+                let found = self.tab_mut().buffer.search_next(&query);
                 self.searching = false;
-                self.message = if found {
+                self.tab_mut().message = if found {
                     format!("Found: {query}")
                 } else {
                     format!("Not found: {query}")
@@ -1310,11 +1481,13 @@ impl Editor {
             }
             KeyCode::Backspace => {
                 self.query.pop();
-                self.message = format!("Search: {}", self.query);
+                let q = self.query.clone();
+                self.tab_mut().message = format!("Search: {q}");
             }
             KeyCode::Char(c) => {
                 self.query.push(c);
-                self.message = format!("Search: {}", self.query);
+                let q = self.query.clone();
+                self.tab_mut().message = format!("Search: {q}");
             }
             _ => {}
         }
@@ -1322,35 +1495,87 @@ impl Editor {
 
     fn edit_key(&mut self, code: KeyCode) {
         self.after_edit();
+        let buffer = &mut self.tab_mut().buffer;
         match code {
-            KeyCode::Enter => self.buffer.insert_newline(),
-            KeyCode::Char(c) => self.buffer.insert_char(c),
+            KeyCode::Enter => buffer.insert_newline(),
+            KeyCode::Char(c) => buffer.insert_char(c),
             KeyCode::Tab => {
                 for _ in 0..4 {
-                    self.buffer.insert_char(' ');
+                    buffer.insert_char(' ');
                 }
             }
-            KeyCode::Backspace => self.buffer.backspace(),
-            KeyCode::Delete => self.buffer.delete_forward(),
-            KeyCode::Left => self.buffer.move_left(),
-            KeyCode::Right => self.buffer.move_right(),
-            KeyCode::Up => self.buffer.move_up(),
-            KeyCode::Down => self.buffer.move_down(),
-            KeyCode::Home => self.buffer.move_home(),
-            KeyCode::End => self.buffer.move_end(),
+            KeyCode::Backspace => buffer.backspace(),
+            KeyCode::Delete => buffer.delete_forward(),
+            KeyCode::Left => buffer.move_left(),
+            KeyCode::Right => buffer.move_right(),
+            KeyCode::Up => buffer.move_up(),
+            KeyCode::Down => buffer.move_down(),
+            KeyCode::Home => buffer.move_home(),
+            KeyCode::End => buffer.move_end(),
             KeyCode::PageUp => {
                 for _ in 0..10 {
-                    self.buffer.move_up();
+                    buffer.move_up();
                 }
             }
             KeyCode::PageDown => {
                 for _ in 0..10 {
-                    self.buffer.move_down();
+                    buffer.move_down();
                 }
             }
             _ => {}
         }
     }
+}
+
+/// Map a highlight category to a terminal style. Colors are fixed (not
+/// theme-derived) so highlighting reads consistently across themes.
+fn highlight_style(kind: HighlightKind) -> Style {
+    let base = Style::default();
+    match kind {
+        HighlightKind::Keyword => base.fg(Color::Magenta),
+        HighlightKind::Function => base.fg(Color::Blue),
+        HighlightKind::Type => base.fg(Color::Cyan),
+        HighlightKind::String => base.fg(Color::Green),
+        HighlightKind::Comment => base.fg(Color::DarkGray).add_modifier(Modifier::ITALIC),
+        HighlightKind::Number | HighlightKind::Constant => base.fg(Color::Yellow),
+        HighlightKind::Property => base.fg(Color::Cyan),
+        HighlightKind::Variable => base.fg(Color::White),
+        HighlightKind::Punctuation => base.fg(Color::Gray),
+        HighlightKind::Other => base,
+    }
+}
+
+/// Split one line into styled spans using whole-document highlight spans.
+/// `line_start` is the line's byte offset into the document. Highlight spans
+/// are ordered and non-overlapping, so a single left-to-right pass suffices.
+fn highlight_line(line: String, line_start: usize, spans: &[HighlightSpan]) -> Vec<Span<'static>> {
+    let line_end = line_start + line.len();
+    let mut out: Vec<Span<'static>> = Vec::new();
+    let mut cursor = 0usize; // byte offset within the line
+    for span in spans {
+        if span.end <= line_start || span.start >= line_end {
+            continue;
+        }
+        let seg_start = span.start.max(line_start) - line_start;
+        let seg_end = span.end.min(line_end) - line_start;
+        if seg_start > cursor {
+            out.push(Span::raw(line[cursor..seg_start].to_string()));
+        }
+        if seg_end > seg_start {
+            out.push(Span::styled(
+                line[seg_start..seg_end].to_string(),
+                highlight_style(span.kind),
+            ));
+            cursor = seg_end;
+        }
+    }
+    if cursor < line.len() {
+        out.push(Span::raw(line[cursor..].to_string()));
+    }
+    if out.is_empty() {
+        out.push(Span::raw(line));
+    }
+    out
 }
 
 /// The first visible row so the cursor row stays on screen (scrolls to keep the

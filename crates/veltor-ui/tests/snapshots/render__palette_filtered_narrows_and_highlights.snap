@@ -1,0 +1,12 @@
+---
+source: crates/veltor-ui/tests/render.rs
+expression: rendered
+---
+┌ Command Palette ─────────────────────┐
+│> fg                                  │
+│› Focus Git                           │
+│                                      │
+│                                      │
+│                                      │
+│                                      │
+└──────────────────────────────────────┘

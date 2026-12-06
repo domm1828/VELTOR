@@ -1,0 +1,5 @@
+---
+source: crates/veltor-ui/tests/render.rs
+expression: rendered
+---
+ TERMINAL  Ctrl+G for commands

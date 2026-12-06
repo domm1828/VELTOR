@@ -1,0 +1,5 @@
+---
+source: crates/veltor-ui/tests/render.rs
+expression: rendered
+---
+ 1:shell  2:logs  3:build

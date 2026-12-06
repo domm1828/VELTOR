@@ -29,6 +29,10 @@ pub enum Key {
     Space,
     /// The backspace key.
     Backspace,
+    /// Page up.
+    PageUp,
+    /// Page down.
+    PageDown,
     /// A function key F1..=F12.
     F(u8),
 }
@@ -86,6 +90,8 @@ impl Chord {
             KeyCode::Enter => (Key::Enter, shift),
             KeyCode::Tab => (Key::Tab, shift),
             KeyCode::Backspace => (Key::Backspace, shift),
+            KeyCode::PageUp => (Key::PageUp, shift),
+            KeyCode::PageDown => (Key::PageDown, shift),
             KeyCode::F(n) => (Key::F(n), shift),
             _ => return None,
         };
@@ -116,6 +122,8 @@ impl fmt::Display for Chord {
             Key::Tab => f.write_str("tab"),
             Key::Space => f.write_str("space"),
             Key::Backspace => f.write_str("backspace"),
+            Key::PageUp => f.write_str("pageup"),
+            Key::PageDown => f.write_str("pagedown"),
             Key::F(n) => write!(f, "f{n}"),
         }
     }
@@ -165,6 +173,8 @@ impl TryFrom<String> for Chord {
             "tab" => Key::Tab,
             "space" => Key::Space,
             "backspace" => Key::Backspace,
+            "pageup" => Key::PageUp,
+            "pagedown" => Key::PageDown,
             other if other.len() == 1 => Key::Char(other.chars().next().unwrap()),
             other if other.starts_with('f') => match other[1..].parse::<u8>() {
                 Ok(n @ 1..=12) => Key::F(n),
@@ -205,6 +215,18 @@ pub enum Action {
     FocusAgents,
     /// Focus the system monitor panel.
     FocusMonitor,
+    /// Open a new terminal session (tab).
+    NewSession,
+    /// Switch to the next terminal session.
+    NextSession,
+    /// Switch to the previous terminal session.
+    PrevSession,
+    /// Close the active terminal session.
+    CloseSession,
+    /// Scroll the terminal view towards older output.
+    ScrollUp,
+    /// Scroll the terminal view towards newer output.
+    ScrollDown,
 }
 
 /// Which keystrokes VELTOR is currently interpreting.
@@ -295,6 +317,29 @@ impl Keymap {
             (Chord::plain('a'), Action::FocusAgents),
             (Chord::plain('m'), Action::FocusMonitor),
             (Chord::plain('q'), Action::Quit),
+            // Terminal sessions (tabs) and scrollback.
+            (Chord::plain('c'), Action::NewSession),
+            (Chord::plain('n'), Action::NextSession),
+            (Chord::plain('b'), Action::PrevSession),
+            (Chord::plain('x'), Action::CloseSession),
+            (
+                Chord {
+                    ctrl: false,
+                    alt: false,
+                    shift: false,
+                    key: Key::PageUp,
+                },
+                Action::ScrollUp,
+            ),
+            (
+                Chord {
+                    ctrl: false,
+                    alt: false,
+                    shift: false,
+                    key: Key::PageDown,
+                },
+                Action::ScrollDown,
+            ),
         ]
     }
 

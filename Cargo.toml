@@ -47,6 +47,7 @@ veltor-core = { path = "crates/veltor-core", version = "0.0.0" }
 veltor-terminal = { path = "crates/veltor-terminal", version = "0.0.0" }
 veltor-git = { path = "crates/veltor-git", version = "0.0.0" }
 veltor-files = { path = "crates/veltor-files", version = "0.0.0" }
+veltor-editor = { path = "crates/veltor-editor", version = "0.0.0" }
 veltor-ui = { path = "crates/veltor-ui", version = "0.0.0" }
 
 [profile.release]

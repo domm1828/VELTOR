@@ -20,20 +20,27 @@
 //! overlay's `o` key (and the "Open external Git tool" palette command) suspend
 //! the TUI and launch `lazygit`/`gitui` (configurable via `git.external_tool`)
 //! on the active repository, reporting clearly when none is installed.
+//!
+//! Phase 3 (issue #11): a built-in editor backed by `veltor-editor`. From the
+//! explorer, `e` opens the selected file in VELTOR's editor (edit, search,
+//! undo/redo, atomic save, with an external-change warning via `notify`), and
+//! `o` opens it in `$EDITOR`, suspending and restoring the TUI.
 
 use std::env;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 use std::time::Duration;
 
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::Modifier;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::{DefaultTerminal, Frame};
+use veltor_editor::{editor_command, resolve_editor, Document, EditBuffer, FileWatcher};
 use veltor_files::{list_dir, preview_text, Entry, TextPreview, TreeConfig, Workspace};
-use veltor_git::{BranchInfo, CommitInfo, GitTool, Repo, ToolSearch};
+use veltor_git::{BranchInfo, CommitInfo, Repo, ToolSearch};
 use veltor_i18n::{I18n, Lang};
 use veltor_terminal::{PtySession, SessionConfig, SessionManager};
 use veltor_ui::input::Action;
@@ -177,6 +184,7 @@ enum Overlay {
     Palette,
     Explorer,
     Git,
+    Editor,
 }
 
 /// The interactive TUI: terminal sessions shown as tabs, plus VELTOR's
@@ -193,10 +201,12 @@ struct App {
     explorer: Option<Explorer>,
     /// The Git panel state, present while the Git overlay is open.
     git: Option<GitPanel>,
+    /// The editor state, present while the editor overlay is open.
+    editor: Option<Editor>,
     /// Configured external Git tool (empty = auto-detect), from the TOML config.
     git_tool_pref: String,
-    /// A pending request to suspend the TUI and launch an external tool.
-    pending_launch: Option<(GitTool, PathBuf)>,
+    /// A pending request to suspend the TUI and run a process (name + command).
+    pending_launch: Option<(String, Command)>,
     hint: String,
     /// Last known terminal body size (cols, rows), excluding tab/status bars.
     size: (u16, u16),
@@ -232,6 +242,7 @@ impl App {
             overlay: Overlay::None,
             explorer: None,
             git: None,
+            editor: None,
             git_tool_pref,
             pending_launch: None,
             hint: default_hint(),
@@ -253,6 +264,9 @@ impl App {
                 break;
             }
 
+            // While the editor is open, surface external changes to the file.
+            self.poll_editor_watch();
+
             terminal.draw(|frame| self.draw(frame))?;
 
             if event::poll(Duration::from_millis(16))? {
@@ -268,10 +282,10 @@ impl App {
                 }
             }
 
-            // A requested external tool runs with the TUI suspended, now that
+            // A requested external process runs with the TUI suspended, now that
             // the terminal is not borrowed by the draw/event calls above.
-            if let Some((tool, root)) = self.pending_launch.take() {
-                self.launch_external_tool(terminal, &tool, &root)?;
+            if let Some((name, command)) = self.pending_launch.take() {
+                self.launch_external(terminal, &name, command)?;
             }
 
             if self.should_quit {
@@ -281,24 +295,34 @@ impl App {
         Ok(())
     }
 
-    /// Suspend the TUI, run `tool` on `root` with the inherited terminal, then
-    /// restore the TUI. A missing/failing tool is reported, never fatal.
-    fn launch_external_tool(
+    /// Suspend the TUI, run `command` with the inherited terminal, then restore
+    /// the TUI. A missing/failing process is reported, never fatal. If the
+    /// editor is open afterwards, re-check for an external change (the launched
+    /// process may have edited the open file).
+    fn launch_external(
         &mut self,
         terminal: &mut DefaultTerminal,
-        tool: &GitTool,
-        root: &Path,
+        name: &str,
+        mut command: Command,
     ) -> Result<()> {
         ratatui::restore();
-        let status = tool.command(root).status();
+        let status = command.status();
         *terminal = ratatui::init();
         let _ = terminal.clear();
         self.hint = match status {
-            Ok(s) if s.success() => format!("{} exited", tool.name),
-            Ok(s) => format!("{} exited ({s})", tool.name),
-            Err(err) => format!("failed to launch {}: {err}", tool.name),
+            Ok(s) if s.success() => format!("{name} exited"),
+            Ok(s) => format!("{name} exited ({s})"),
+            Err(err) => format!("failed to launch {name}: {err}"),
         };
+        self.poll_editor_watch();
         Ok(())
+    }
+
+    /// If the editor is open, check whether its file changed on disk and flag it.
+    fn poll_editor_watch(&mut self) {
+        if let Some(editor) = self.editor.as_mut() {
+            editor.poll_external_change();
+        }
     }
 
     /// Resolve the external Git tool and queue it to launch on `repo_root`, or
@@ -310,7 +334,7 @@ impl App {
                 self.hint = format!("Launching {}…", tool.name);
                 self.overlay = Overlay::None;
                 self.git = None;
-                self.pending_launch = Some((tool, repo_root));
+                self.pending_launch = Some((tool.name.clone(), tool.command(&repo_root)));
             }
             ToolSearch::NotFound { tried } => {
                 self.hint = format!(
@@ -340,6 +364,10 @@ impl App {
             }
             Overlay::Git => {
                 self.on_git_key(key);
+                return Ok(());
+            }
+            Overlay::Editor => {
+                self.on_editor_key(key);
                 return Ok(());
             }
             Overlay::None => {}
@@ -493,28 +521,166 @@ impl App {
             Ok(explorer) => {
                 self.explorer = Some(explorer);
                 self.overlay = Overlay::Explorer;
-                self.hint = "↑↓ move · Enter open/preview · ← parent · Esc close".to_owned();
+                self.hint =
+                    "↑↓ move · Enter open/preview · e edit · o $EDITOR · ← parent · Esc close"
+                        .to_owned();
             }
             Err(err) => self.hint = format!("Explorer unavailable: {err}"),
         }
     }
 
     fn on_explorer_key(&mut self, key: KeyEvent) {
-        let Some(explorer) = self.explorer.as_mut() else {
+        if self.explorer.is_none() {
             self.overlay = Overlay::None;
             return;
-        };
+        }
         match key.code {
             KeyCode::Esc => {
                 self.overlay = Overlay::None;
                 self.explorer = None;
                 self.hint = default_hint();
             }
-            KeyCode::Up => explorer.select_prev(),
-            KeyCode::Down => explorer.select_next(),
-            KeyCode::Enter => explorer.activate(),
-            KeyCode::Left | KeyCode::Backspace => explorer.ascend(),
+            KeyCode::Up => {
+                if let Some(explorer) = self.explorer.as_mut() {
+                    explorer.select_prev();
+                }
+            }
+            KeyCode::Down => {
+                if let Some(explorer) = self.explorer.as_mut() {
+                    explorer.select_next();
+                }
+            }
+            KeyCode::Enter => {
+                if let Some(explorer) = self.explorer.as_mut() {
+                    explorer.activate();
+                }
+            }
+            KeyCode::Left | KeyCode::Backspace => {
+                if let Some(explorer) = self.explorer.as_mut() {
+                    explorer.ascend();
+                }
+            }
+            // Open the selected file: 'e' in VELTOR's editor, 'o' in $EDITOR.
+            KeyCode::Char('e') => {
+                if let Some(path) = self.explorer_selected_file() {
+                    self.open_editor(&path);
+                }
+            }
+            KeyCode::Char('o') => {
+                if let Some(path) = self.explorer_selected_file() {
+                    self.open_external_editor(&path);
+                }
+            }
             _ => {}
+        }
+    }
+
+    /// The selected explorer entry, if it is a file (not a directory).
+    fn explorer_selected_file(&self) -> Option<PathBuf> {
+        let explorer = self.explorer.as_ref()?;
+        let entry = explorer.entries.get(explorer.selected)?;
+        (!entry.is_dir).then(|| entry.path.clone())
+    }
+
+    /// Open `path` in VELTOR's built-in editor.
+    fn open_editor(&mut self, path: &Path) {
+        match Editor::open(path) {
+            Ok(editor) => {
+                self.editor = Some(editor);
+                self.explorer = None;
+                self.overlay = Overlay::Editor;
+                self.hint = default_hint();
+            }
+            Err(err) => self.hint = format!("Editor: {err}"),
+        }
+    }
+
+    /// Open `path` in the external editor (`$VISUAL`/`$EDITOR`/default).
+    fn open_external_editor(&mut self, path: &Path) {
+        let editor = resolve_editor(None);
+        let command = editor_command(&editor, path);
+        self.hint = format!("Launching {editor}…");
+        self.explorer = None;
+        self.overlay = Overlay::None;
+        self.pending_launch = Some((editor, command));
+    }
+
+    fn close_editor(&mut self) {
+        self.editor = None;
+        self.overlay = Overlay::None;
+        self.hint = default_hint();
+    }
+
+    fn on_editor_key(&mut self, key: KeyEvent) {
+        if self.editor.is_none() {
+            self.overlay = Overlay::None;
+            return;
+        }
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+
+        // Esc: cancel a search, or close (guarding unsaved changes). Handled
+        // first, without a held borrow, so closing can clear App state.
+        if key.code == KeyCode::Esc && !ctrl {
+            if self.editor.as_ref().is_some_and(|e| e.searching) {
+                if let Some(e) = self.editor.as_mut() {
+                    e.cancel_search();
+                }
+                return;
+            }
+            let dirty = self.editor.as_ref().is_some_and(|e| e.buffer.is_dirty());
+            let armed = self.editor.as_ref().is_some_and(|e| e.confirm_close);
+            if dirty && !armed {
+                if let Some(e) = self.editor.as_mut() {
+                    e.arm_close();
+                }
+            } else {
+                self.close_editor();
+            }
+            return;
+        }
+
+        if ctrl {
+            match key.code {
+                KeyCode::Char('s') => {
+                    if let Some(e) = self.editor.as_mut() {
+                        e.save();
+                    }
+                }
+                KeyCode::Char('q') => self.close_editor(),
+                KeyCode::Char('l') => {
+                    if let Some(e) = self.editor.as_mut() {
+                        e.reload();
+                    }
+                }
+                KeyCode::Char('z') => {
+                    if let Some(e) = self.editor.as_mut() {
+                        e.buffer.undo();
+                        e.after_edit();
+                    }
+                }
+                KeyCode::Char('y') | KeyCode::Char('r') => {
+                    if let Some(e) = self.editor.as_mut() {
+                        e.buffer.redo();
+                        e.after_edit();
+                    }
+                }
+                KeyCode::Char('f') => {
+                    if let Some(e) = self.editor.as_mut() {
+                        e.start_search();
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        let Some(e) = self.editor.as_mut() else {
+            return;
+        };
+        if e.searching {
+            e.search_key(key.code);
+        } else {
+            e.edit_key(key.code);
         }
     }
 
@@ -577,6 +743,11 @@ impl App {
             veltor_ui::render_too_small(frame, area, self.theme);
             return;
         }
+        // The editor takes the whole screen rather than overlaying the terminal.
+        if self.overlay == Overlay::Editor {
+            self.draw_editor(frame, area);
+            return;
+        }
         let [tabs_area, term_area, status_area] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Min(0),
@@ -607,8 +778,72 @@ impl App {
             }
             Overlay::Explorer => self.draw_explorer(frame, area),
             Overlay::Git => self.draw_git(frame, area),
+            // Drawn full-screen above (early return); unreachable here.
+            Overlay::Editor => {}
             Overlay::None => {}
         }
+    }
+
+    /// Render the full-screen editor: a line-numbered text body and a status
+    /// line with the file name, dirty flag, cursor position, an
+    /// external-change warning, and the current message/help.
+    fn draw_editor(&self, frame: &mut Frame, area: Rect) {
+        let Some(editor) = self.editor.as_ref() else {
+            return;
+        };
+        let styles = self.theme.styles();
+        let [body, status] =
+            Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
+
+        let lines = editor.buffer.lines();
+        let total = lines.len();
+        let num_width = total.to_string().len().max(3);
+        let height = body.height as usize;
+        let cursor = editor.buffer.cursor();
+        let top = view_top(cursor.row, height, total);
+
+        let mut rendered: Vec<Line> = Vec::with_capacity(height);
+        for (i, line) in lines.iter().enumerate().skip(top).take(height) {
+            let gutter = format!("{:>num_width$} ", i + 1);
+            rendered.push(Line::from(vec![
+                Span::styled(gutter, styles.palette_border),
+                Span::raw(line.clone()),
+            ]));
+        }
+        frame.render_widget(Paragraph::new(rendered).style(styles.palette_item), body);
+
+        // Place the terminal cursor if it is within the visible window.
+        if cursor.row >= top && cursor.row < top + height {
+            let cy = body.y + (cursor.row - top) as u16;
+            let gutter = num_width as u16 + 1;
+            let max_x = body.x + body.width.saturating_sub(1);
+            let cx = (body.x + gutter + cursor.col as u16).min(max_x);
+            frame.set_cursor_position(Position::new(cx, cy));
+        }
+
+        let name = editor
+            .doc
+            .path()
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "untitled".to_owned());
+        let dirty = if editor.buffer.is_dirty() { "*" } else { "" };
+        let warn = if editor.external_changed {
+            "  ⚠ changed on disk (Ctrl+L reload)"
+        } else {
+            ""
+        };
+        let message = if editor.message.is_empty() {
+            "Ctrl+S save · Ctrl+F find · Ctrl+Z/Y undo/redo · Esc close".to_owned()
+        } else {
+            editor.message.clone()
+        };
+        let status_line = format!(
+            " {name}{dirty}  Ln {}, Col {}{warn}   {message}",
+            cursor.row + 1,
+            cursor.col + 1
+        );
+        frame.render_widget(Paragraph::new(status_line).style(styles.status_bar), status);
     }
 
     /// Render the file-explorer overlay: a directory listing on the left and a
@@ -973,6 +1208,158 @@ impl GitPanel {
             };
         }
         self.reload();
+    }
+}
+
+/// The built-in editor state: a file-backed [`Document`], the in-memory
+/// [`EditBuffer`], and a `notify` watcher for external changes.
+struct Editor {
+    doc: Document,
+    buffer: EditBuffer,
+    watcher: Option<FileWatcher>,
+    message: String,
+    searching: bool,
+    query: String,
+    external_changed: bool,
+    /// Armed by a first Esc when there are unsaved changes; a second Esc closes.
+    confirm_close: bool,
+}
+
+impl Editor {
+    fn open(path: &Path) -> Result<Editor> {
+        let (doc, text) = Document::open(path)?;
+        // Watching is best-effort; editing still works if it cannot be set up.
+        let watcher = FileWatcher::new(path).ok();
+        Ok(Editor {
+            doc,
+            buffer: EditBuffer::from_str(&text),
+            watcher,
+            message: String::new(),
+            searching: false,
+            query: String::new(),
+            external_changed: false,
+            confirm_close: false,
+        })
+    }
+
+    /// React to a watcher notification by confirming (via content fingerprint)
+    /// that the file really changed, then flagging it. Our own saves update the
+    /// fingerprint first, so they never raise a false warning.
+    fn poll_external_change(&mut self) {
+        let fired = self.watcher.as_ref().is_some_and(FileWatcher::changed);
+        if fired && self.doc.externally_changed() {
+            self.external_changed = true;
+            self.message = "File changed on disk — Ctrl+L to reload".to_owned();
+        }
+    }
+
+    fn save(&mut self) {
+        match self.doc.save(&self.buffer.text()) {
+            Ok(()) => {
+                self.buffer.mark_saved();
+                self.external_changed = false;
+                self.confirm_close = false;
+                self.message = "Saved".to_owned();
+            }
+            Err(err) => self.message = format!("Save failed: {err}"),
+        }
+    }
+
+    fn reload(&mut self) {
+        match self.doc.reload() {
+            Ok(text) => {
+                self.buffer = EditBuffer::from_str(&text);
+                self.external_changed = false;
+                self.message = "Reloaded from disk".to_owned();
+            }
+            Err(err) => self.message = format!("Reload failed: {err}"),
+        }
+    }
+
+    fn after_edit(&mut self) {
+        self.confirm_close = false;
+    }
+
+    fn arm_close(&mut self) {
+        self.confirm_close = true;
+        self.message = "Unsaved changes — Esc again to discard, Ctrl+S to save".to_owned();
+    }
+
+    fn start_search(&mut self) {
+        self.searching = true;
+        self.query.clear();
+        self.message = "Search: ".to_owned();
+    }
+
+    fn cancel_search(&mut self) {
+        self.searching = false;
+        self.message.clear();
+    }
+
+    fn search_key(&mut self, code: KeyCode) {
+        match code {
+            KeyCode::Enter => {
+                let query = self.query.clone();
+                let found = self.buffer.search_next(&query);
+                self.searching = false;
+                self.message = if found {
+                    format!("Found: {query}")
+                } else {
+                    format!("Not found: {query}")
+                };
+            }
+            KeyCode::Backspace => {
+                self.query.pop();
+                self.message = format!("Search: {}", self.query);
+            }
+            KeyCode::Char(c) => {
+                self.query.push(c);
+                self.message = format!("Search: {}", self.query);
+            }
+            _ => {}
+        }
+    }
+
+    fn edit_key(&mut self, code: KeyCode) {
+        self.after_edit();
+        match code {
+            KeyCode::Enter => self.buffer.insert_newline(),
+            KeyCode::Char(c) => self.buffer.insert_char(c),
+            KeyCode::Tab => {
+                for _ in 0..4 {
+                    self.buffer.insert_char(' ');
+                }
+            }
+            KeyCode::Backspace => self.buffer.backspace(),
+            KeyCode::Delete => self.buffer.delete_forward(),
+            KeyCode::Left => self.buffer.move_left(),
+            KeyCode::Right => self.buffer.move_right(),
+            KeyCode::Up => self.buffer.move_up(),
+            KeyCode::Down => self.buffer.move_down(),
+            KeyCode::Home => self.buffer.move_home(),
+            KeyCode::End => self.buffer.move_end(),
+            KeyCode::PageUp => {
+                for _ in 0..10 {
+                    self.buffer.move_up();
+                }
+            }
+            KeyCode::PageDown => {
+                for _ in 0..10 {
+                    self.buffer.move_down();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The first visible row so the cursor row stays on screen (scrolls to keep the
+/// cursor at the bottom once it passes the visible window).
+fn view_top(cursor_row: usize, height: usize, _total: usize) -> usize {
+    if height == 0 || cursor_row < height {
+        0
+    } else {
+        cursor_row - height + 1
     }
 }
 

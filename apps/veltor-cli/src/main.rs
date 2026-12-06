@@ -11,6 +11,10 @@
 //! Phase 2 (issue #8): the TUI gains a file-explorer overlay (`Ctrl+G` then
 //! `e`) backed by `veltor-files` — a workspace-confined directory tree that
 //! honors `.gitignore`, with a bounded text preview of the selected file.
+//!
+//! Phase 2 (issue #9): a Git overlay (`Ctrl+G` then `g`) backed by `veltor-git`
+//! — working-tree status with per-file stage/unstage, recent history and local
+//! branches.
 
 use std::env;
 use std::path::PathBuf;
@@ -24,6 +28,7 @@ use ratatui::style::Modifier;
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::{DefaultTerminal, Frame};
 use veltor_files::{list_dir, preview_text, Entry, TextPreview, TreeConfig, Workspace};
+use veltor_git::{BranchInfo, CommitInfo, Repo};
 use veltor_i18n::{I18n, Lang};
 use veltor_terminal::{PtySession, SessionConfig, SessionManager};
 use veltor_ui::input::Action;
@@ -79,8 +84,8 @@ fn print_help() {
     println!("    -V, --version  Print the version");
     println!();
     println!("In the TUI, press Ctrl+G for commands: 'p' palette, 'e' file explorer,");
-    println!("'c' new tab, 'n'/'b' next/prev tab, 'x' close tab, PgUp/PgDn scroll,");
-    println!("'q' quit. Every other key goes to the shell.");
+    println!("'g' git, 'c' new tab, 'n'/'b' next/prev tab, 'x' close tab,");
+    println!("PgUp/PgDn scroll, 'q' quit. Every other key goes to the shell.");
 }
 
 /// Run the environment diagnostics. Exit code is 0 unless a check fails.
@@ -166,6 +171,7 @@ enum Overlay {
     None,
     Palette,
     Explorer,
+    Git,
 }
 
 /// The interactive TUI: terminal sessions shown as tabs, plus VELTOR's
@@ -180,6 +186,8 @@ struct App {
     overlay: Overlay,
     /// The file-explorer state, present while the explorer overlay is open.
     explorer: Option<Explorer>,
+    /// The Git panel state, present while the Git overlay is open.
+    git: Option<GitPanel>,
     hint: String,
     /// Last known terminal body size (cols, rows), excluding tab/status bars.
     size: (u16, u16),
@@ -208,6 +216,7 @@ impl App {
             theme: Theme::default(),
             overlay: Overlay::None,
             explorer: None,
+            git: None,
             hint: default_hint(),
             size: (cols, rows),
             next_tab: 2,
@@ -261,6 +270,10 @@ impl App {
                 self.on_explorer_key(key);
                 return Ok(());
             }
+            Overlay::Git => {
+                self.on_git_key(key);
+                return Ok(());
+            }
             Overlay::None => {}
         }
         match self.router.handle(&key) {
@@ -273,7 +286,7 @@ impl App {
             }
             Routed::EnteredCommand => {
                 self.hint =
-                    "p palette · e explorer · c/n/b/x tabs · PgUp/PgDn scroll · q quit · Esc"
+                    "p palette · e explorer · g git · c/n/b/x tabs · PgUp/PgDn scroll · q quit · Esc"
                         .to_owned();
             }
             Routed::ExitedCommand => self.hint = default_hint(),
@@ -311,9 +324,8 @@ impl App {
                 self.hint = "Type to filter · Enter to run · Esc to close".to_owned();
             }
             Action::Help => {
-                self.hint =
-                    "Ctrl+G then: p palette · e explorer · c/n/b/x tabs · PgUp/PgDn scroll · q quit"
-                        .to_owned();
+                self.hint = "Ctrl+G then: p palette · e explorer · g git · c/n/b/x tabs · PgUp/PgDn scroll · q quit"
+                    .to_owned();
             }
             Action::Quit => self.should_quit = true,
             Action::NewSession => self.new_session()?,
@@ -341,7 +353,7 @@ impl App {
                 }
             }
             Action::FocusExplorer => self.open_explorer(),
-            Action::FocusGit => self.focus("Git"),
+            Action::FocusGit => self.open_git(),
             Action::FocusTerminal => self.focus("Terminal"),
             Action::FocusAgents => self.focus("Agents"),
             Action::FocusMonitor => self.focus("Monitor"),
@@ -371,7 +383,7 @@ impl App {
                 let _ = self.apply_action(Action::Help);
             }
             "focus-explorer" => self.open_explorer(),
-            "focus-git" => self.focus("Git"),
+            "focus-git" => self.open_git(),
             "focus-terminal" => self.focus("Terminal"),
             "focus-monitor" => self.focus("Monitor"),
             "focus-agents" => self.focus("Agents"),
@@ -434,6 +446,37 @@ impl App {
         }
     }
 
+    /// Open the Git overlay for the repository containing the working directory.
+    fn open_git(&mut self) {
+        match GitPanel::open() {
+            Ok(panel) => {
+                self.git = Some(panel);
+                self.overlay = Overlay::Git;
+                self.hint = "↑↓ move · s stage · u unstage · Esc close".to_owned();
+            }
+            Err(err) => self.hint = format!("Git: {err}"),
+        }
+    }
+
+    fn on_git_key(&mut self, key: KeyEvent) {
+        let Some(panel) = self.git.as_mut() else {
+            self.overlay = Overlay::None;
+            return;
+        };
+        match key.code {
+            KeyCode::Esc => {
+                self.overlay = Overlay::None;
+                self.git = None;
+                self.hint = default_hint();
+            }
+            KeyCode::Up => panel.select_prev(),
+            KeyCode::Down => panel.select_next(),
+            KeyCode::Char('s') | KeyCode::Enter => panel.stage_selected(),
+            KeyCode::Char('u') => panel.unstage_selected(),
+            _ => {}
+        }
+    }
+
     fn draw(&self, frame: &mut Frame) {
         let area = frame.area();
         if !veltor_ui::chrome::fits_minimum(area) {
@@ -469,6 +512,7 @@ impl App {
                 veltor_ui::render_palette(frame, rect, &self.palette, self.theme);
             }
             Overlay::Explorer => self.draw_explorer(frame, area),
+            Overlay::Git => self.draw_git(frame, area),
             Overlay::None => {}
         }
     }
@@ -529,6 +573,71 @@ impl App {
             .style(styles.palette_item)
             .wrap(Wrap { trim: false });
         frame.render_widget(para, preview_area);
+    }
+
+    /// Render the Git overlay: the working-tree status (a selectable file list
+    /// with stage/unstage) on the left, recent commits and local branches on
+    /// the right.
+    fn draw_git(&self, frame: &mut Frame, area: Rect) {
+        let Some(panel) = self.git.as_ref() else {
+            return;
+        };
+        let styles = self.theme.styles();
+        let width = (area.width * 8 / 10).clamp(48.min(area.width), area.width);
+        let height = (area.height * 8 / 10).clamp(12.min(area.height), area.height);
+        let rect = veltor_ui::centered_rect(area, width, height);
+
+        frame.render_widget(Clear, rect);
+        let title = if panel.status_msg.is_empty() {
+            format!(" Git  on {} ", panel.branch)
+        } else {
+            format!(" Git  on {}  ·  {} ", panel.branch, panel.status_msg)
+        };
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(styles.palette_border)
+            .title(title);
+        let inner = block.inner(rect);
+        frame.render_widget(block, rect);
+
+        let [list_area, info_area] =
+            Layout::horizontal([Constraint::Percentage(45), Constraint::Percentage(55)])
+                .areas(inner);
+
+        let items: Vec<ListItem> = if panel.files.is_empty() {
+            vec![ListItem::new("working tree clean")]
+        } else {
+            panel
+                .files
+                .iter()
+                .map(|r| ListItem::new(format!("{} {}", r.marker, r.path)))
+                .collect()
+        };
+        let list = List::new(items)
+            .style(styles.palette_item)
+            .highlight_style(styles.palette_selected.add_modifier(Modifier::BOLD));
+        let mut state = ListState::default();
+        if !panel.files.is_empty() {
+            state.select(Some(panel.selected));
+        }
+        frame.render_stateful_widget(list, list_area, &mut state);
+
+        let mut info = String::from("Recent commits\n");
+        if panel.commits.is_empty() {
+            info.push_str(" (none)\n");
+        }
+        for c in panel.commits.iter().take(10) {
+            info.push_str(&format!(" {} {}\n", c.short_id, c.summary));
+        }
+        info.push_str("\nBranches\n");
+        for b in &panel.branches {
+            let mark = if b.is_head { "*" } else { " " };
+            info.push_str(&format!(" {} {}\n", mark, b.name));
+        }
+        let para = Paragraph::new(info)
+            .style(styles.palette_item)
+            .wrap(Wrap { trim: false });
+        frame.render_widget(para, info_area);
     }
 
     /// The status-bar hint, annotated with the scrollback offset when scrolled.
@@ -642,6 +751,134 @@ impl Explorer {
             self.selected = 0;
             self.reload();
         }
+    }
+}
+
+/// One row of the Git status list.
+struct GitFileRow {
+    path: String,
+    /// Status marker: `S` staged, `M` modified, `?` untracked.
+    marker: char,
+    staged: bool,
+}
+
+/// The Git overlay state: the repository's working-tree status plus recent
+/// history and local branches, for the repository containing the working
+/// directory. Staging/unstaging act through `veltor-git`.
+struct GitPanel {
+    root: PathBuf,
+    branch: String,
+    files: Vec<GitFileRow>,
+    commits: Vec<CommitInfo>,
+    branches: Vec<BranchInfo>,
+    selected: usize,
+    status_msg: String,
+}
+
+impl GitPanel {
+    fn open() -> Result<GitPanel> {
+        let cwd = std::env::current_dir()?;
+        let repo = Repo::discover(&cwd)?;
+        let root = repo.workdir().unwrap_or(&cwd).to_path_buf();
+        let mut panel = GitPanel {
+            root,
+            branch: String::new(),
+            files: Vec::new(),
+            commits: Vec::new(),
+            branches: Vec::new(),
+            selected: 0,
+            status_msg: String::new(),
+        };
+        panel.reload();
+        Ok(panel)
+    }
+
+    fn reload(&mut self) {
+        let repo = match Repo::discover(&self.root) {
+            Ok(repo) => repo,
+            Err(err) => {
+                self.status_msg = format!("error: {err}");
+                return;
+            }
+        };
+        match repo.status() {
+            Ok(st) => {
+                self.branch = st.branch.unwrap_or_else(|| "(unborn)".to_owned());
+                let mut files = Vec::new();
+                for path in st.staged {
+                    files.push(GitFileRow {
+                        path,
+                        marker: 'S',
+                        staged: true,
+                    });
+                }
+                for path in st.modified {
+                    files.push(GitFileRow {
+                        path,
+                        marker: 'M',
+                        staged: false,
+                    });
+                }
+                for path in st.untracked {
+                    files.push(GitFileRow {
+                        path,
+                        marker: '?',
+                        staged: false,
+                    });
+                }
+                self.files = files;
+                if self.selected >= self.files.len() {
+                    self.selected = self.files.len().saturating_sub(1);
+                }
+            }
+            Err(err) => self.status_msg = format!("status error: {err}"),
+        }
+        self.commits = repo.log(20).unwrap_or_default();
+        self.branches = repo.local_branches().unwrap_or_default();
+    }
+
+    fn select_next(&mut self) {
+        if self.selected + 1 < self.files.len() {
+            self.selected += 1;
+        }
+    }
+
+    fn select_prev(&mut self) {
+        self.selected = self.selected.saturating_sub(1);
+    }
+
+    fn stage_selected(&mut self) {
+        let Some(path) = self.files.get(self.selected).map(|r| r.path.clone()) else {
+            return;
+        };
+        if let Ok(repo) = Repo::discover(&self.root) {
+            self.status_msg = match repo.stage(&PathBuf::from(&path)) {
+                Ok(()) => format!("staged {path}"),
+                Err(err) => format!("stage error: {err}"),
+            };
+        }
+        self.reload();
+    }
+
+    fn unstage_selected(&mut self) {
+        let Some((path, staged)) = self
+            .files
+            .get(self.selected)
+            .map(|r| (r.path.clone(), r.staged))
+        else {
+            return;
+        };
+        if !staged {
+            self.status_msg = format!("{path} is not staged");
+            return;
+        }
+        if let Ok(repo) = Repo::discover(&self.root) {
+            self.status_msg = match repo.unstage(&PathBuf::from(&path)) {
+                Ok(()) => format!("unstaged {path}"),
+                Err(err) => format!("unstage error: {err}"),
+            };
+        }
+        self.reload();
     }
 }
 

@@ -7,6 +7,10 @@
 
 use sysinfo::{System, MINIMUM_CPU_UPDATE_INTERVAL};
 
+pub mod remote;
+
+pub use remote::{collector_command, parse, RemoteOs, RemoteSample};
+
 /// Crate name, exposed for diagnostics and smoke tests.
 pub const CRATE_NAME: &str = "veltor-monitor";
 

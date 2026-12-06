@@ -15,9 +15,14 @@
 //! Phase 2 (issue #9): a Git overlay (`Ctrl+G` then `g`) backed by `veltor-git`
 //! — working-tree status with per-file stage/unstage, recent history and local
 //! branches.
+//!
+//! Phase 2 (issue #10): advanced Git is delegated to an external tool. The Git
+//! overlay's `o` key (and the "Open external Git tool" palette command) suspend
+//! the TUI and launch `lazygit`/`gitui` (configurable via `git.external_tool`)
+//! on the active repository, reporting clearly when none is installed.
 
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -28,7 +33,7 @@ use ratatui::style::Modifier;
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::{DefaultTerminal, Frame};
 use veltor_files::{list_dir, preview_text, Entry, TextPreview, TreeConfig, Workspace};
-use veltor_git::{BranchInfo, CommitInfo, Repo};
+use veltor_git::{BranchInfo, CommitInfo, GitTool, Repo, ToolSearch};
 use veltor_i18n::{I18n, Lang};
 use veltor_terminal::{PtySession, SessionConfig, SessionManager};
 use veltor_ui::input::Action;
@@ -188,6 +193,10 @@ struct App {
     explorer: Option<Explorer>,
     /// The Git panel state, present while the Git overlay is open.
     git: Option<GitPanel>,
+    /// Configured external Git tool (empty = auto-detect), from the TOML config.
+    git_tool_pref: String,
+    /// A pending request to suspend the TUI and launch an external tool.
+    pending_launch: Option<(GitTool, PathBuf)>,
     hint: String,
     /// Last known terminal body size (cols, rows), excluding tab/status bars.
     size: (u16, u16),
@@ -202,6 +211,12 @@ impl App {
         let cols = size.width.max(1);
         // Reserve the top line for tabs and the bottom line for the status bar.
         let rows = size.height.saturating_sub(2).max(1);
+        // Best-effort: read the configured external Git tool from the config.
+        let git_tool_pref = veltor_storage::Config::default_path()
+            .and_then(|p| veltor_storage::Config::load(&p))
+            .map(|c| c.git.external_tool)
+            .unwrap_or_default();
+
         let mut sessions = SessionManager::new();
         sessions.open(PtySession::spawn_with(SessionConfig {
             rows,
@@ -217,6 +232,8 @@ impl App {
             overlay: Overlay::None,
             explorer: None,
             git: None,
+            git_tool_pref,
+            pending_launch: None,
             hint: default_hint(),
             size: (cols, rows),
             next_tab: 2,
@@ -251,11 +268,62 @@ impl App {
                 }
             }
 
+            // A requested external tool runs with the TUI suspended, now that
+            // the terminal is not borrowed by the draw/event calls above.
+            if let Some((tool, root)) = self.pending_launch.take() {
+                self.launch_external_tool(terminal, &tool, &root)?;
+            }
+
             if self.should_quit {
                 break;
             }
         }
         Ok(())
+    }
+
+    /// Suspend the TUI, run `tool` on `root` with the inherited terminal, then
+    /// restore the TUI. A missing/failing tool is reported, never fatal.
+    fn launch_external_tool(
+        &mut self,
+        terminal: &mut DefaultTerminal,
+        tool: &GitTool,
+        root: &Path,
+    ) -> Result<()> {
+        ratatui::restore();
+        let status = tool.command(root).status();
+        *terminal = ratatui::init();
+        let _ = terminal.clear();
+        self.hint = match status {
+            Ok(s) if s.success() => format!("{} exited", tool.name),
+            Ok(s) => format!("{} exited ({s})", tool.name),
+            Err(err) => format!("failed to launch {}: {err}", tool.name),
+        };
+        Ok(())
+    }
+
+    /// Resolve the external Git tool and queue it to launch on `repo_root`, or
+    /// report clearly (without crashing) that none is installed.
+    fn request_external_git(&mut self, repo_root: PathBuf) {
+        let pref = self.git_tool_pref_opt().map(str::to_owned);
+        match veltor_git::find_git_tool(pref.as_deref()) {
+            ToolSearch::Found(tool) => {
+                self.hint = format!("Launching {}…", tool.name);
+                self.overlay = Overlay::None;
+                self.git = None;
+                self.pending_launch = Some((tool, repo_root));
+            }
+            ToolSearch::NotFound { tried } => {
+                self.hint = format!(
+                    "No Git tool found (tried: {}). Set git.external_tool in config.",
+                    tried.join(", ")
+                );
+            }
+        }
+    }
+
+    fn git_tool_pref_opt(&self) -> Option<&str> {
+        let trimmed = self.git_tool_pref.trim();
+        (!trimmed.is_empty()).then_some(trimmed)
     }
 
     /// Route a key press: to the palette if it is open, otherwise through the
@@ -384,6 +452,10 @@ impl App {
             }
             "focus-explorer" => self.open_explorer(),
             "focus-git" => self.open_git(),
+            "git-external" => match discover_repo_root() {
+                Some(root) => self.request_external_git(root),
+                None => self.hint = "Not inside a Git repository".to_owned(),
+            },
             "focus-terminal" => self.focus("Terminal"),
             "focus-monitor" => self.focus("Monitor"),
             "focus-agents" => self.focus("Agents"),
@@ -452,27 +524,49 @@ impl App {
             Ok(panel) => {
                 self.git = Some(panel);
                 self.overlay = Overlay::Git;
-                self.hint = "↑↓ move · s stage · u unstage · Esc close".to_owned();
+                self.hint =
+                    "↑↓ move · s stage · u unstage · o external tool · Esc close".to_owned();
             }
             Err(err) => self.hint = format!("Git: {err}"),
         }
     }
 
     fn on_git_key(&mut self, key: KeyEvent) {
-        let Some(panel) = self.git.as_mut() else {
+        if self.git.is_none() {
             self.overlay = Overlay::None;
             return;
-        };
+        }
         match key.code {
             KeyCode::Esc => {
                 self.overlay = Overlay::None;
                 self.git = None;
                 self.hint = default_hint();
             }
-            KeyCode::Up => panel.select_prev(),
-            KeyCode::Down => panel.select_next(),
-            KeyCode::Char('s') | KeyCode::Enter => panel.stage_selected(),
-            KeyCode::Char('u') => panel.unstage_selected(),
+            KeyCode::Up => {
+                if let Some(panel) = self.git.as_mut() {
+                    panel.select_prev();
+                }
+            }
+            KeyCode::Down => {
+                if let Some(panel) = self.git.as_mut() {
+                    panel.select_next();
+                }
+            }
+            KeyCode::Char('s') | KeyCode::Enter => {
+                if let Some(panel) = self.git.as_mut() {
+                    panel.stage_selected();
+                }
+            }
+            KeyCode::Char('u') => {
+                if let Some(panel) = self.git.as_mut() {
+                    panel.unstage_selected();
+                }
+            }
+            KeyCode::Char('o') => {
+                if let Some(root) = self.git.as_ref().map(|p| p.root.clone()) {
+                    self.request_external_git(root);
+                }
+            }
             _ => {}
         }
     }
@@ -882,6 +976,13 @@ impl GitPanel {
     }
 }
 
+/// The working directory of the repository containing the current directory.
+fn discover_repo_root() -> Option<PathBuf> {
+    let cwd = std::env::current_dir().ok()?;
+    let repo = Repo::discover(&cwd).ok()?;
+    repo.workdir().map(Path::to_path_buf)
+}
+
 fn default_hint() -> String {
     "Ctrl+G for commands".to_owned()
 }
@@ -905,6 +1006,11 @@ fn palette_items() -> Vec<PaletteItem> {
         ),
         PaletteItem::new("focus-explorer", "Focus Explorer"),
         PaletteItem::new("focus-git", "Focus Git"),
+        PaletteItem::with_keywords(
+            "git-external",
+            "Open external Git tool",
+            "lazygit gitui merge rebase",
+        ),
         PaletteItem::new("focus-terminal", "Focus Terminal"),
         PaletteItem::new("focus-monitor", "Focus Monitor"),
         PaletteItem::new("focus-agents", "Focus Agents"),

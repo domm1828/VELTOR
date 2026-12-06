@@ -1,0 +1,12 @@
+---
+source: crates/veltor-ui/tests/render.rs
+expression: rendered
+---
+┌ Command Palette ─────────────────────┐
+│>                                     │
+│› Open Palette                        │
+│  Focus Explorer                      │
+│  Focus Git                           │
+│  Focus Monitor                       │
+│  Quit                                │
+└──────────────────────────────────────┘

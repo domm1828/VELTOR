@@ -7,6 +7,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Keyboard-first UI base (Phase 1): a prefix input model (default `Ctrl+G`)
+  that keeps every key going to the terminal except the prefix, with a
+  single-shot command mode and quick `Esc` exit; a dependency-free fuzzy
+  command palette; configurable, per-workspace panel layouts (hide, resize,
+  persist); and accessible themes (default, no-color, high-contrast). Wired
+  into the TUI, with conflict-checked keymaps and `insta` UI snapshot tests.
 - Configuration, persistence and i18n (Phase 1): a versioned TOML config with
   forward migrations that stores only keyring references, never secret values
   (owner-only permissions on Unix); a bundled-SQLite store for profiles,

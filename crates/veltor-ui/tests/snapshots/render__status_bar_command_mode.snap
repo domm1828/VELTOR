@@ -1,0 +1,5 @@
+---
+source: crates/veltor-ui/tests/render.rs
+expression: rendered
+---
+ COMMAND  p palette  q quit  e/g/t/a/m focus  Esc cancel

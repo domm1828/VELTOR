@@ -15,11 +15,11 @@ use std::time::Duration;
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout};
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::widgets::Paragraph;
 use ratatui::{DefaultTerminal, Frame};
 use veltor_i18n::{I18n, Lang};
 use veltor_terminal::PtySession;
+use veltor_ui::input::Action;
+use veltor_ui::{CommandPalette, InputRouter, PaletteItem, Routed, Theme};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -70,7 +70,8 @@ fn print_help() {
     println!("    -h, --help     Print this help");
     println!("    -V, --version  Print the version");
     println!();
-    println!("In the TUI, press Ctrl+Q to quit. Every other key goes to the shell.");
+    println!("In the TUI, press Ctrl+G for commands (then 'q' to quit, 'p' for the");
+    println!("palette). Every other key goes to the shell.");
 }
 
 /// Run the environment diagnostics. Exit code is 0 unless a check fails.
@@ -143,68 +144,215 @@ fn run_tui() -> Result<ExitCode> {
 
     veltor_ui::install_panic_hook();
     let mut terminal = ratatui::init();
-    let result = tui_loop(&mut terminal);
+    let result = App::new(&terminal).and_then(|app| app.run(&mut terminal));
     ratatui::restore();
     tracing::info!("veltor TUI stopped");
     result?;
     Ok(ExitCode::SUCCESS)
 }
 
-fn tui_loop(terminal: &mut DefaultTerminal) -> Result<()> {
-    let size = terminal.size()?;
-    let cols = size.width.max(1);
-    // Reserve the bottom line for the status bar.
-    let rows = size.height.saturating_sub(1).max(1);
-    let mut session = PtySession::spawn_default_shell(rows, cols)?;
+/// What, if anything, is overlaid on top of the panels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Overlay {
+    None,
+    Palette,
+}
 
-    loop {
-        session.pump();
-        terminal.draw(|frame| draw(frame, &session))?;
+/// The interactive TUI: a terminal session plus VELTOR's keyboard-first chrome
+/// — the prefix input model, the command palette and accessible themes
+/// (issue #5). Panels themselves land with the terminal work in issue #6.
+struct App {
+    session: PtySession,
+    router: InputRouter,
+    palette: CommandPalette,
+    theme: Theme,
+    overlay: Overlay,
+    hint: String,
+    should_quit: bool,
+}
 
-        if event::poll(Duration::from_millis(16))? {
-            match event::read()? {
-                Event::Key(key) if key.kind == KeyEventKind::Press => {
-                    if is_quit(&key) {
-                        break;
+impl App {
+    fn new(terminal: &DefaultTerminal) -> Result<App> {
+        let size = terminal.size()?;
+        let cols = size.width.max(1);
+        // Reserve the bottom line for the status bar.
+        let rows = size.height.saturating_sub(1).max(1);
+        let session = PtySession::spawn_default_shell(rows, cols)?;
+        Ok(App {
+            session,
+            router: InputRouter::default(),
+            palette: CommandPalette::new(palette_items()),
+            theme: Theme::default(),
+            overlay: Overlay::None,
+            hint: default_hint(),
+            should_quit: false,
+        })
+    }
+
+    fn run(mut self, terminal: &mut DefaultTerminal) -> Result<()> {
+        loop {
+            self.session.pump();
+            terminal.draw(|frame| self.draw(frame))?;
+
+            if event::poll(Duration::from_millis(16))? {
+                match event::read()? {
+                    Event::Key(key) if key.kind == KeyEventKind::Press => self.on_key(key)?,
+                    Event::Resize(width, height) => {
+                        let rows = height.saturating_sub(1).max(1);
+                        self.session.resize(rows, width.max(1))?;
                     }
-                    if let Some(bytes) = encode_key(&key) {
-                        session.send_input(&bytes)?;
-                    }
+                    _ => {}
                 }
-                Event::Resize(width, height) => {
-                    let rows = height.saturating_sub(1).max(1);
-                    session.resize(rows, width.max(1))?;
-                }
-                _ => {}
+            }
+
+            if self.should_quit || !self.session.is_alive() {
+                break;
             }
         }
+        Ok(())
+    }
 
-        if !session.is_alive() {
-            break;
+    /// Route a key press: to the palette if it is open, otherwise through the
+    /// input state machine (terminal vs command mode).
+    fn on_key(&mut self, key: KeyEvent) -> Result<()> {
+        if self.overlay == Overlay::Palette {
+            self.on_palette_key(key);
+            return Ok(());
+        }
+        match self.router.handle(&key) {
+            Routed::Forward => {
+                if let Some(bytes) = encode_key(&key) {
+                    self.session.send_input(&bytes)?;
+                }
+            }
+            Routed::EnteredCommand => {
+                self.hint = "p palette  q quit  e/g/t/a/m focus  Esc cancel".to_owned();
+            }
+            Routed::ExitedCommand => {
+                self.hint = default_hint();
+            }
+            Routed::Fire(action) => self.apply_action(action),
+        }
+        Ok(())
+    }
+
+    fn on_palette_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc => {
+                self.overlay = Overlay::None;
+                self.hint = default_hint();
+            }
+            KeyCode::Enter => {
+                if let Some(item) = self.palette.selected_item() {
+                    let id = item.id.clone();
+                    self.overlay = Overlay::None;
+                    self.run_command(&id);
+                }
+            }
+            KeyCode::Up => self.palette.select_prev(),
+            KeyCode::Down => self.palette.select_next(),
+            KeyCode::Backspace => self.palette.backspace(),
+            KeyCode::Char(c) => self.palette.push(c),
+            _ => {}
         }
     }
-    Ok(())
+
+    fn apply_action(&mut self, action: Action) {
+        match action {
+            Action::OpenPalette => {
+                self.palette.reset();
+                self.overlay = Overlay::Palette;
+                self.hint = "Type to filter · Enter to run · Esc to close".to_owned();
+            }
+            Action::Help => {
+                self.hint =
+                    "Ctrl+G then: p palette · q quit · e/g/t/a/m focus · Esc cancel".to_owned();
+            }
+            Action::Quit => self.should_quit = true,
+            Action::FocusExplorer => self.focus("Explorer"),
+            Action::FocusGit => self.focus("Git"),
+            Action::FocusTerminal => self.focus("Terminal"),
+            Action::FocusAgents => self.focus("Agents"),
+            Action::FocusMonitor => self.focus("Monitor"),
+        }
+    }
+
+    /// Execute a palette command by its id.
+    fn run_command(&mut self, id: &str) {
+        match id {
+            "quit" => self.should_quit = true,
+            "theme-cycle" => self.set_theme(self.theme.next()),
+            "theme-default" => self.set_theme(Theme::Default),
+            "theme-no-color" => self.set_theme(Theme::NoColor),
+            "theme-high-contrast" => self.set_theme(Theme::HighContrast),
+            "help" => self.apply_action(Action::Help),
+            "focus-explorer" => self.focus("Explorer"),
+            "focus-git" => self.focus("Git"),
+            "focus-terminal" => self.focus("Terminal"),
+            "focus-monitor" => self.focus("Monitor"),
+            "focus-agents" => self.focus("Agents"),
+            _ => {}
+        }
+    }
+
+    fn set_theme(&mut self, theme: Theme) {
+        self.theme = theme;
+        self.hint = format!("Theme: {}", theme.name());
+    }
+
+    fn focus(&mut self, panel: &str) {
+        self.hint = format!("Focus: {panel} (panels land in #6)");
+    }
+
+    fn draw(&self, frame: &mut Frame) {
+        let area = frame.area();
+        if !veltor_ui::chrome::fits_minimum(area) {
+            veltor_ui::render_too_small(frame, area, self.theme);
+            return;
+        }
+        let [term_area, status_area] =
+            Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
+
+        veltor_ui::render_screen(frame, term_area, self.session.screen());
+        veltor_ui::render_status_bar(
+            frame,
+            status_area,
+            self.router.mode(),
+            self.theme,
+            &self.hint,
+        );
+
+        if self.overlay == Overlay::Palette {
+            let rect = veltor_ui::centered_rect(area, 52, 12);
+            veltor_ui::render_palette(frame, rect, &self.palette, self.theme);
+        }
+    }
 }
 
-fn draw(frame: &mut Frame, session: &PtySession) {
-    let [term_area, status_area] =
-        Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(frame.area());
-
-    veltor_ui::render_screen(frame, term_area, session.screen());
-
-    let status = Paragraph::new(" VELTOR spike · Ctrl+Q to quit · local shell ").style(
-        Style::default()
-            .fg(Color::Black)
-            .bg(Color::Cyan)
-            .add_modifier(Modifier::BOLD),
-    );
-    frame.render_widget(status, status_area);
+fn default_hint() -> String {
+    "Ctrl+G for commands".to_owned()
 }
 
-/// Ctrl+Q quits the spike; everything else is forwarded to the shell.
-fn is_quit(key: &KeyEvent) -> bool {
-    key.modifiers.contains(KeyModifiers::CONTROL)
-        && matches!(key.code, KeyCode::Char('q') | KeyCode::Char('Q'))
+/// The commands offered by the palette. Each `id` is handled in
+/// [`App::run_command`].
+fn palette_items() -> Vec<PaletteItem> {
+    vec![
+        PaletteItem::with_keywords("quit", "Quit VELTOR", "exit close"),
+        PaletteItem::with_keywords("theme-cycle", "Cycle theme", "color appearance"),
+        PaletteItem::with_keywords("theme-default", "Theme: Default", "color"),
+        PaletteItem::with_keywords("theme-no-color", "Theme: No color", "accessibility nocolor"),
+        PaletteItem::with_keywords(
+            "theme-high-contrast",
+            "Theme: High contrast",
+            "accessibility a11y vision",
+        ),
+        PaletteItem::new("focus-explorer", "Focus Explorer"),
+        PaletteItem::new("focus-git", "Focus Git"),
+        PaletteItem::new("focus-terminal", "Focus Terminal"),
+        PaletteItem::new("focus-monitor", "Focus Monitor"),
+        PaletteItem::new("focus-agents", "Focus Agents"),
+        PaletteItem::new("help", "Help"),
+    ]
 }
 
 /// Encode a key event as the bytes a terminal application expects on stdin.

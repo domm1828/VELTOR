@@ -6,6 +6,27 @@
 //! renderer that draws a [`vt100::Screen`] into a Ratatui frame. This crate
 //! depends on `ratatui` and `vt100` (external) but not on `veltor-terminal`:
 //! the screen is passed in by the composition root (see ADR 0004).
+//!
+//! Phase 1 (issue #5): the keyboard-first interaction model. The library here
+//! is pure logic plus thin rendering helpers, so it is unit- and
+//! snapshot-tested without a real terminal:
+//! - [`input`]: the prefix key and the terminal/command input modes.
+//! - [`palette`]: a fuzzy-searchable command palette.
+//! - [`layout`]: configurable, per-workspace panel layouts.
+//! - [`theme`]: accessible themes (default, no-color, high-contrast).
+//! - [`chrome`]: rendering of the status bar and palette overlay.
+
+pub mod chrome;
+pub mod input;
+pub mod layout;
+pub mod palette;
+pub mod theme;
+
+pub use chrome::{centered_rect, render_palette, render_status_bar, render_too_small};
+pub use input::{Action, Chord, InputMode, InputRouter, Key, Keymap, KeymapError, Routed};
+pub use layout::{Layouts, Panel, PanelKind, WorkspaceLayout};
+pub use palette::{CommandPalette, Match, PaletteItem};
+pub use theme::{Styles, Theme};
 
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};

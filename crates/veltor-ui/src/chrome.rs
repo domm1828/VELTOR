@@ -1,0 +1,158 @@
+//! Rendering of VELTOR's own chrome: the status bar, the command palette
+//! overlay, and the "terminal too small" notice. These draw on top of the
+//! panels and are themed via [`crate::Theme`].
+
+use ratatui::layout::{Position, Rect};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use ratatui::Frame;
+
+use crate::input::InputMode;
+use crate::palette::CommandPalette;
+use crate::theme::Theme;
+
+/// The smallest terminal VELTOR will lay panels out in. Below this it shows a
+/// notice instead (plan §3: "Tamaño mínimo de terminal definido").
+pub const MIN_COLS: u16 = 60;
+/// The smallest terminal height VELTOR will lay panels out in.
+pub const MIN_ROWS: u16 = 16;
+
+/// Whether `area` is at least the minimum usable size.
+pub fn fits_minimum(area: Rect) -> bool {
+    area.width >= MIN_COLS && area.height >= MIN_ROWS
+}
+
+/// A `Rect` of at most `width`×`height`, centered within `area`.
+pub fn centered_rect(area: Rect, width: u16, height: u16) -> Rect {
+    let w = width.min(area.width);
+    let h = height.min(area.height);
+    let x = area.x + (area.width.saturating_sub(w)) / 2;
+    let y = area.y + (area.height.saturating_sub(h)) / 2;
+    Rect {
+        x,
+        y,
+        width: w,
+        height: h,
+    }
+}
+
+/// Draw the status bar: a mode indicator (`TERMINAL` or `COMMAND`) followed by
+/// a hint line, themed for the active [`Theme`].
+pub fn render_status_bar(frame: &mut Frame, area: Rect, mode: InputMode, theme: Theme, hint: &str) {
+    let styles = theme.styles();
+    let (label, mode_style) = match mode {
+        InputMode::Terminal => (" TERMINAL ", styles.mode_terminal),
+        InputMode::Command => (" COMMAND ", styles.mode_command),
+    };
+    let line = Line::from(vec![
+        Span::styled(label, mode_style),
+        Span::styled(format!(" {hint}"), styles.status_bar),
+    ]);
+    frame.render_widget(Paragraph::new(line).style(styles.status_bar), area);
+}
+
+/// Draw the command palette overlay inside `area`, clearing what is behind it.
+/// `area` should already be the (centered) rectangle the palette occupies.
+pub fn render_palette(frame: &mut Frame, area: Rect, palette: &CommandPalette, theme: Theme) {
+    let styles = theme.styles();
+    frame.render_widget(Clear, area);
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(styles.palette_border)
+        .title(" Command Palette ")
+        .title_style(styles.palette_border);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    if inner.height == 0 {
+        return;
+    }
+
+    // First inner row: the query prompt.
+    let query_area = Rect { height: 1, ..inner };
+    frame.render_widget(
+        Paragraph::new(Line::from(format!("> {}", palette.query()))).style(styles.palette_item),
+        query_area,
+    );
+
+    // Remaining rows: the matches, scrolled to keep the selection visible.
+    let rows = inner.height.saturating_sub(1) as usize;
+    if rows == 0 {
+        return;
+    }
+    let matches = palette.matches();
+    let selected = palette.selected();
+    let offset = selected.saturating_sub(rows - 1);
+
+    let lines: Vec<Line> = matches
+        .iter()
+        .enumerate()
+        .skip(offset)
+        .take(rows)
+        .map(|(i, m)| {
+            let item = palette.item(m);
+            let base = if i == selected {
+                styles.palette_selected
+            } else {
+                styles.palette_item
+            };
+            let marker = if i == selected { "› " } else { "  " };
+            let mut spans = vec![Span::styled(marker, base)];
+            for (ci, ch) in item.title.chars().enumerate() {
+                let style = if m.positions.contains(&ci) {
+                    styles.palette_match
+                } else {
+                    base
+                };
+                spans.push(Span::styled(ch.to_string(), style));
+            }
+            Line::from(spans)
+        })
+        .collect();
+
+    let list_area = Rect {
+        y: inner.y + 1,
+        height: inner.height - 1,
+        ..inner
+    };
+    frame.render_widget(Paragraph::new(lines).style(styles.palette_item), list_area);
+}
+
+/// Draw the "terminal too small" notice centered in `area`.
+pub fn render_too_small(frame: &mut Frame, area: Rect, theme: Theme) {
+    let styles = theme.styles();
+    frame.render_widget(Clear, area);
+    let text = vec![
+        Line::from("Terminal too small"),
+        Line::from(format!("Need at least {MIN_COLS}x{MIN_ROWS}")),
+    ];
+    let box_area = centered_rect(area, MIN_COLS.min(area.width), 2);
+    frame.render_widget(Paragraph::new(text).style(styles.warning), box_area);
+    // Keep the cursor out of the way.
+    frame.set_cursor_position(Position::new(area.x, area.y));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn minimum_size_gate() {
+        let small = Rect::new(0, 0, 40, 10);
+        let big = Rect::new(0, 0, 120, 40);
+        assert!(!fits_minimum(small));
+        assert!(fits_minimum(big));
+    }
+
+    #[test]
+    fn centered_rect_is_centered_and_clamped() {
+        let area = Rect::new(0, 0, 100, 50);
+        let r = centered_rect(area, 40, 20);
+        assert_eq!((r.width, r.height), (40, 20));
+        assert_eq!((r.x, r.y), (30, 15));
+        // Clamps to the area when asked for more than exists.
+        let r2 = centered_rect(area, 200, 200);
+        assert_eq!((r2.width, r2.height), (100, 50));
+    }
+}

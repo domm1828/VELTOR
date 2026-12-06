@@ -7,6 +7,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Remote system monitor (Phase 4): server CPU and memory without installing
+  anything. `veltor-monitor` gains a per-OS, read-only collector: one one-shot
+  command (Linux `/proc` + two `/proc/stat` samples; macOS `sysctl`/`vm_stat`/
+  `top`; Windows PowerShell CIM) run over the SSH session, parsed into a sample.
+  Nothing permanent is installed and no daemon is left behind (one-shot
+  commands); the collector output is validated and any missing field is shown
+  as "no disponible" rather than invented. Commands and parsers (all three OSes)
+  are unit-tested, including a guard that the commands are read-only.
 - SSH tunnels, reconnection and a local/remote indicator (Phase 4): explicit
   port forwarding and a permanent sense of place. `veltor-ssh` gains a tunnel
   model (local `-L`, remote `-R`, dynamic `-D`) with a status table

@@ -79,9 +79,21 @@ pub fn stage_path(repo_root: &Path, relative_path: &Path) -> Result<(), git2::Er
     Ok(())
 }
 
+/// The vendored libgit2 version (e.g. `1.9.7`), for `veltor doctor`.
+pub fn libgit2_version() -> String {
+    let (major, minor, patch) = git2::Version::get().libgit2_version();
+    format!("{major}.{minor}.{patch}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reports_a_libgit2_version() {
+        let v = libgit2_version();
+        assert!(v.split('.').count() == 3, "unexpected version: {v}");
+    }
 
     #[test]
     fn crate_name_is_set() {

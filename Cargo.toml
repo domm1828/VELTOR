@@ -39,7 +39,11 @@ repository = "https://github.com/domm1828/VELTOR"
 # The full allowed dependency graph lives in ADR 0004; entries are added when a
 # crate is actually consumed, so the workspace stays free of unused-dep warnings.
 [workspace.dependencies]
+veltor-events = { path = "crates/veltor-events", version = "0.0.0" }
+veltor-security = { path = "crates/veltor-security", version = "0.0.0" }
+veltor-core = { path = "crates/veltor-core", version = "0.0.0" }
 veltor-terminal = { path = "crates/veltor-terminal", version = "0.0.0" }
+veltor-git = { path = "crates/veltor-git", version = "0.0.0" }
 veltor-ui = { path = "crates/veltor-ui", version = "0.0.0" }
 
 [profile.release]

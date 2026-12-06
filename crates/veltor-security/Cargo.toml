@@ -9,3 +9,4 @@ description = "Keyring access, log redaction, secret scanning and path guards."
 
 [dependencies]
 keyring = { version = "3.6.3", features = ["apple-native", "windows-native", "linux-native"] }
+regex = "1.13.2"

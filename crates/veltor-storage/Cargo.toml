@@ -8,3 +8,11 @@ repository.workspace = true
 description = "Persistence (SQLite), config schema and migrations."
 
 [dependencies]
+directories = "6.0.0"
+rusqlite = { version = "0.41", features = ["bundled"] }
+serde = { version = "1.0.229", features = ["derive"] }
+thiserror = "2.0.21"
+toml = "1.2.3"
+
+[dev-dependencies]
+tempfile = "3.27.0"

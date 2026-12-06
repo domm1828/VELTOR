@@ -31,7 +31,7 @@ members = [
 [workspace.package]
 version = "0.0.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.89"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/domm1828/VELTOR"
 
@@ -41,6 +41,8 @@ repository = "https://github.com/domm1828/VELTOR"
 [workspace.dependencies]
 veltor-events = { path = "crates/veltor-events", version = "0.0.0" }
 veltor-security = { path = "crates/veltor-security", version = "0.0.0" }
+veltor-i18n = { path = "crates/veltor-i18n", version = "0.0.0" }
+veltor-storage = { path = "crates/veltor-storage", version = "0.0.0" }
 veltor-core = { path = "crates/veltor-core", version = "0.0.0" }
 veltor-terminal = { path = "crates/veltor-terminal", version = "0.0.0" }
 veltor-git = { path = "crates/veltor-git", version = "0.0.0" }

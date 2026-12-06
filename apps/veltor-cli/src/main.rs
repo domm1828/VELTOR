@@ -18,10 +18,16 @@ use ratatui::layout::{Constraint, Layout};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::Paragraph;
 use ratatui::{DefaultTerminal, Frame};
+use veltor_i18n::{I18n, Lang};
 use veltor_terminal::PtySession;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const TAGLINE: &str = "Your terminal. Your workspace. Your agents.";
+
+/// Build a translator from the `VELTOR_LANG` environment variable (default en).
+fn i18n() -> I18n {
+    let code = std::env::var("VELTOR_LANG").unwrap_or_default();
+    I18n::new(Lang::from_code(&code))
+}
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -51,7 +57,7 @@ fn main() -> ExitCode {
 }
 
 fn print_help() {
-    println!("VELTOR {VERSION} — {TAGLINE}");
+    println!("VELTOR {VERSION} — {}", i18n().t("app.tagline"));
     println!();
     println!("USAGE:");
     println!("    veltor [COMMAND]");
@@ -97,10 +103,17 @@ fn doctor() -> ExitCode {
         }
     });
 
+    // Storage — can a (bundled) SQLite database be opened?
+    report.push(match veltor_storage::Db::open_in_memory() {
+        Ok(_) => CheckResult::ok("storage", "SQLite available (bundled)"),
+        Err(err) => CheckResult::fail("storage", format!("SQLite unavailable: {err}")),
+    });
+
     report.push(doctor::check_cli_agents());
     report.push(doctor::check_terminal());
 
-    println!("veltor doctor — environment diagnostics");
+    let tr = i18n();
+    println!("veltor doctor — {}", tr.t("doctor.title"));
     println!();
     for result in &report.results {
         println!(
@@ -112,9 +125,9 @@ fn doctor() -> ExitCode {
     }
     println!();
     match report.worst() {
-        CheckStatus::Ok => println!("All checks passed."),
-        CheckStatus::Warn => println!("Completed with warnings."),
-        CheckStatus::Fail => println!("Some checks failed."),
+        CheckStatus::Ok => println!("{}", tr.t("doctor.all_passed")),
+        CheckStatus::Warn => println!("{}", tr.t("doctor.warnings")),
+        CheckStatus::Fail => println!("{}", tr.t("doctor.failed")),
     }
 
     ExitCode::from(report.exit_code() as u8)

@@ -7,6 +7,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Local terminal engine (Phase 1): terminal output is treated as untrusted and
+  sanitized before the VT parser — OSC 52 clipboard *reads* are always rejected,
+  *writes* are gated (off by default), and a per-sequence size cap stops an
+  unterminated escape from growing memory without bound. Sessions keep bounded
+  scrollback with scroll controls, and several run at once as tabs
+  (new/next/prev/close); the shell is detected from the environment rather than
+  assumed. Wired into the TUI (`Ctrl+G` then `c`/`n`/`b`/`x`, `PgUp`/`PgDn`).
 - Keyboard-first UI base (Phase 1): a prefix input model (default `Ctrl+G`)
   that keeps every key going to the terminal except the prefix, with a
   single-shot command mode and quick `Esc` exit; a dependency-free fuzzy

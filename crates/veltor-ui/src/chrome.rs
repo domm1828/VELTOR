@@ -51,6 +51,24 @@ pub fn render_status_bar(frame: &mut Frame, area: Rect, mode: InputMode, theme: 
     frame.render_widget(Paragraph::new(line).style(styles.status_bar), area);
 }
 
+/// Draw the tab bar: one chip per terminal session, the active one highlighted.
+pub fn render_tabs(frame: &mut Frame, area: Rect, labels: &[&str], active: usize, theme: Theme) {
+    let styles = theme.styles();
+    let mut spans = Vec::with_capacity(labels.len());
+    for (i, label) in labels.iter().enumerate() {
+        let style = if i == active {
+            styles.palette_selected
+        } else {
+            styles.status_bar
+        };
+        spans.push(Span::styled(format!(" {}:{} ", i + 1, label), style));
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)).style(styles.status_bar),
+        area,
+    );
+}
+
 /// Draw the command palette overlay inside `area`, clearing what is behind it.
 /// `area` should already be the (centered) rectangle the palette occupies.
 pub fn render_palette(frame: &mut Frame, area: Rect, palette: &CommandPalette, theme: Theme) {

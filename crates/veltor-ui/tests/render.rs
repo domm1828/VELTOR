@@ -84,6 +84,20 @@ fn palette_unfiltered_lists_every_command() {
 }
 
 #[test]
+fn tab_bar_marks_the_active_session() {
+    let rendered = render_to_string(40, 1, |frame| {
+        veltor_ui::render_tabs(
+            frame,
+            frame.area(),
+            &["shell", "logs", "build"],
+            1,
+            Theme::Default,
+        );
+    });
+    insta::assert_snapshot!(rendered);
+}
+
+#[test]
 fn palette_filtered_narrows_and_highlights() {
     let mut palette = sample_palette();
     palette.push('f');

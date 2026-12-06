@@ -17,7 +17,7 @@ use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifier
 use ratatui::layout::{Constraint, Layout};
 use ratatui::{DefaultTerminal, Frame};
 use veltor_i18n::{I18n, Lang};
-use veltor_terminal::PtySession;
+use veltor_terminal::{PtySession, SessionConfig, SessionManager};
 use veltor_ui::input::Action;
 use veltor_ui::{CommandPalette, InputRouter, PaletteItem, Routed, Theme};
 
@@ -70,8 +70,9 @@ fn print_help() {
     println!("    -h, --help     Print this help");
     println!("    -V, --version  Print the version");
     println!();
-    println!("In the TUI, press Ctrl+G for commands (then 'q' to quit, 'p' for the");
-    println!("palette). Every other key goes to the shell.");
+    println!("In the TUI, press Ctrl+G for commands: 'p' palette, 'c' new tab,");
+    println!("'n'/'b' next/prev tab, 'x' close tab, PgUp/PgDn scroll, 'q' quit.");
+    println!("Every other key goes to the shell.");
 }
 
 /// Run the environment diagnostics. Exit code is 0 unless a check fails.
@@ -158,16 +159,21 @@ enum Overlay {
     Palette,
 }
 
-/// The interactive TUI: a terminal session plus VELTOR's keyboard-first chrome
-/// — the prefix input model, the command palette and accessible themes
-/// (issue #5). Panels themselves land with the terminal work in issue #6.
+/// The interactive TUI: terminal sessions shown as tabs, plus VELTOR's
+/// keyboard-first chrome — the prefix input model, command palette and
+/// accessible themes (issue #5), over the local terminal engine with
+/// sanitized output, bounded scrollback and multiple sessions (issue #6).
 struct App {
-    session: PtySession,
+    sessions: SessionManager,
     router: InputRouter,
     palette: CommandPalette,
     theme: Theme,
     overlay: Overlay,
     hint: String,
+    /// Last known terminal body size (cols, rows), excluding tab/status bars.
+    size: (u16, u16),
+    /// Counter for labeling new tabs.
+    next_tab: usize,
     should_quit: bool,
 }
 
@@ -175,37 +181,56 @@ impl App {
     fn new(terminal: &DefaultTerminal) -> Result<App> {
         let size = terminal.size()?;
         let cols = size.width.max(1);
-        // Reserve the bottom line for the status bar.
-        let rows = size.height.saturating_sub(1).max(1);
-        let session = PtySession::spawn_default_shell(rows, cols)?;
+        // Reserve the top line for tabs and the bottom line for the status bar.
+        let rows = size.height.saturating_sub(2).max(1);
+        let mut sessions = SessionManager::new();
+        sessions.open(PtySession::spawn_with(SessionConfig {
+            rows,
+            cols,
+            label: "shell".to_owned(),
+            ..SessionConfig::default()
+        })?);
         Ok(App {
-            session,
+            sessions,
             router: InputRouter::default(),
             palette: CommandPalette::new(palette_items()),
             theme: Theme::default(),
             overlay: Overlay::None,
             hint: default_hint(),
+            size: (cols, rows),
+            next_tab: 2,
             should_quit: false,
         })
     }
 
     fn run(mut self, terminal: &mut DefaultTerminal) -> Result<()> {
         loop {
-            self.session.pump();
+            self.sessions.pump_all();
+            // A session whose shell exited closes its own tab; when the last
+            // tab closes, VELTOR quits.
+            if self.sessions.active().is_some_and(|s| !s.is_alive()) {
+                self.sessions.close_active();
+            }
+            if self.sessions.is_empty() {
+                break;
+            }
+
             terminal.draw(|frame| self.draw(frame))?;
 
             if event::poll(Duration::from_millis(16))? {
                 match event::read()? {
                     Event::Key(key) if key.kind == KeyEventKind::Press => self.on_key(key)?,
                     Event::Resize(width, height) => {
-                        let rows = height.saturating_sub(1).max(1);
-                        self.session.resize(rows, width.max(1))?;
+                        let cols = width.max(1);
+                        let rows = height.saturating_sub(2).max(1);
+                        self.size = (cols, rows);
+                        self.sessions.resize_all(rows, cols)?;
                     }
                     _ => {}
                 }
             }
 
-            if self.should_quit || !self.session.is_alive() {
+            if self.should_quit {
                 break;
             }
         }
@@ -222,16 +247,16 @@ impl App {
         match self.router.handle(&key) {
             Routed::Forward => {
                 if let Some(bytes) = encode_key(&key) {
-                    self.session.send_input(&bytes)?;
+                    if let Some(session) = self.sessions.active_mut() {
+                        session.send_input(&bytes)?;
+                    }
                 }
             }
             Routed::EnteredCommand => {
-                self.hint = "p palette  q quit  e/g/t/a/m focus  Esc cancel".to_owned();
+                self.hint = "p palette · c/n/b/x tabs · PgUp/PgDn scroll · q quit · Esc".to_owned();
             }
-            Routed::ExitedCommand => {
-                self.hint = default_hint();
-            }
-            Routed::Fire(action) => self.apply_action(action),
+            Routed::ExitedCommand => self.hint = default_hint(),
+            Routed::Fire(action) => self.apply_action(action)?,
         }
         Ok(())
     }
@@ -257,7 +282,7 @@ impl App {
         }
     }
 
-    fn apply_action(&mut self, action: Action) {
+    fn apply_action(&mut self, action: Action) -> Result<()> {
         match action {
             Action::OpenPalette => {
                 self.palette.reset();
@@ -266,26 +291,63 @@ impl App {
             }
             Action::Help => {
                 self.hint =
-                    "Ctrl+G then: p palette · q quit · e/g/t/a/m focus · Esc cancel".to_owned();
+                    "Ctrl+G then: p palette · c/n/b/x tabs · PgUp/PgDn scroll · q quit".to_owned();
             }
             Action::Quit => self.should_quit = true,
+            Action::NewSession => self.new_session()?,
+            Action::NextSession => {
+                self.sessions.focus_next();
+                self.hint = default_hint();
+            }
+            Action::PrevSession => {
+                self.sessions.focus_prev();
+                self.hint = default_hint();
+            }
+            Action::CloseSession => {
+                if !self.sessions.close_active() {
+                    self.should_quit = true;
+                }
+            }
+            Action::ScrollUp => {
+                if let Some(s) = self.sessions.active_mut() {
+                    s.scroll_up(5);
+                }
+            }
+            Action::ScrollDown => {
+                if let Some(s) = self.sessions.active_mut() {
+                    s.scroll_down(5);
+                }
+            }
             Action::FocusExplorer => self.focus("Explorer"),
             Action::FocusGit => self.focus("Git"),
             Action::FocusTerminal => self.focus("Terminal"),
             Action::FocusAgents => self.focus("Agents"),
             Action::FocusMonitor => self.focus("Monitor"),
         }
+        Ok(())
     }
 
     /// Execute a palette command by its id.
     fn run_command(&mut self, id: &str) {
         match id {
             "quit" => self.should_quit = true,
+            "new-session" => {
+                let _ = self.new_session();
+            }
+            "next-session" => self.sessions.focus_next(),
+            "prev-session" => self.sessions.focus_prev(),
+            "close-session" => {
+                if !self.sessions.close_active() {
+                    self.should_quit = true;
+                }
+            }
             "theme-cycle" => self.set_theme(self.theme.next()),
             "theme-default" => self.set_theme(Theme::Default),
             "theme-no-color" => self.set_theme(Theme::NoColor),
             "theme-high-contrast" => self.set_theme(Theme::HighContrast),
-            "help" => self.apply_action(Action::Help),
+            "help" => {
+                let _ = self.apply_action(Action::Help);
+            }
             "focus-explorer" => self.focus("Explorer"),
             "focus-git" => self.focus("Git"),
             "focus-terminal" => self.focus("Terminal"),
@@ -295,13 +357,28 @@ impl App {
         }
     }
 
+    fn new_session(&mut self) -> Result<()> {
+        let (cols, rows) = self.size;
+        let label = format!("shell{}", self.next_tab);
+        self.next_tab += 1;
+        let session = PtySession::spawn_with(SessionConfig {
+            rows,
+            cols,
+            label,
+            ..SessionConfig::default()
+        })?;
+        self.sessions.open(session);
+        self.hint = default_hint();
+        Ok(())
+    }
+
     fn set_theme(&mut self, theme: Theme) {
         self.theme = theme;
         self.hint = format!("Theme: {}", theme.name());
     }
 
     fn focus(&mut self, panel: &str) {
-        self.hint = format!("Focus: {panel} (panels land in #6)");
+        self.hint = format!("Focus: {panel} (panels land with the layout work)");
     }
 
     fn draw(&self, frame: &mut Frame) {
@@ -310,21 +387,42 @@ impl App {
             veltor_ui::render_too_small(frame, area, self.theme);
             return;
         }
-        let [term_area, status_area] =
-            Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
+        let [tabs_area, term_area, status_area] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Min(0),
+            Constraint::Length(1),
+        ])
+        .areas(area);
 
-        veltor_ui::render_screen(frame, term_area, self.session.screen());
-        veltor_ui::render_status_bar(
+        let labels = self.sessions.labels();
+        veltor_ui::render_tabs(
             frame,
-            status_area,
-            self.router.mode(),
+            tabs_area,
+            &labels,
+            self.sessions.active_index(),
             self.theme,
-            &self.hint,
         );
+
+        if let Some(session) = self.sessions.active() {
+            veltor_ui::render_screen(frame, term_area, session.screen());
+        }
+
+        let hint = self.status_hint();
+        veltor_ui::render_status_bar(frame, status_area, self.router.mode(), self.theme, &hint);
 
         if self.overlay == Overlay::Palette {
             let rect = veltor_ui::centered_rect(area, 52, 12);
             veltor_ui::render_palette(frame, rect, &self.palette, self.theme);
+        }
+    }
+
+    /// The status-bar hint, annotated with the scrollback offset when scrolled.
+    fn status_hint(&self) -> String {
+        match self.sessions.active() {
+            Some(s) if s.scroll_offset() > 0 => {
+                format!("{}  [scroll -{}]", self.hint, s.scroll_offset())
+            }
+            _ => self.hint.clone(),
         }
     }
 }
@@ -338,6 +436,10 @@ fn default_hint() -> String {
 fn palette_items() -> Vec<PaletteItem> {
     vec![
         PaletteItem::with_keywords("quit", "Quit VELTOR", "exit close"),
+        PaletteItem::with_keywords("new-session", "New terminal session", "tab open shell"),
+        PaletteItem::with_keywords("next-session", "Next session", "tab"),
+        PaletteItem::with_keywords("prev-session", "Previous session", "tab"),
+        PaletteItem::with_keywords("close-session", "Close session", "tab"),
         PaletteItem::with_keywords("theme-cycle", "Cycle theme", "color appearance"),
         PaletteItem::with_keywords("theme-default", "Theme: Default", "color"),
         PaletteItem::with_keywords("theme-no-color", "Theme: No color", "accessibility nocolor"),

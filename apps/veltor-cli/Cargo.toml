@@ -21,6 +21,7 @@ veltor-terminal.workspace = true
 veltor-files.workspace = true
 veltor-editor.workspace = true
 veltor-git.workspace = true
+veltor-ssh.workspace = true
 veltor-security.workspace = true
 tracing = "0.1.44"
 veltor-i18n.workspace = true

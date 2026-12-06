@@ -42,5 +42,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   name, and the crate dependency graph.
 
 ### Changed
+- Raised the workspace MSRV to Rust 1.89 to take `rusqlite` 0.41 /
+  `libsqlite3-sys` 0.39 (bundled SQLite 3.54.1), which fixes RUSTSEC-2026-0459.
 - Replaced the initial GPL-2.0 `LICENSE` with dual `LICENSE-MIT` /
   `LICENSE-APACHE`, per ADR 0001.

@@ -9,7 +9,13 @@ all-features = true
 version = 2
 # Falla ante vulnerabilidades conocidas (RUSTSEC). Se revisa en cada PR.
 yanked = "deny"
-ignore = []
+ignore = [
+    # RUSTSEC-2026-0495: el *agent server* de russh puede firmar con claves
+    # confirm-constrained sin llamar a Agent::confirm. VELTOR es un cliente SSH
+    # y no expone un agent server, así que no aplica. Revisar cuando russh
+    # publique una versión con el fix.
+    "RUSTSEC-2026-0495",
+]
 
 [licenses]
 version = 2

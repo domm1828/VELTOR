@@ -8,3 +8,4 @@ repository.workspace = true
 description = "Local and remote system metrics."
 
 [dependencies]
+sysinfo = "0.36.1"

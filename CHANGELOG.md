@@ -7,6 +7,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Built-in editor (Phase 3): a lightweight editor (`veltor-editor`) for quick,
+  safe edits — a multi-line buffer with undo/redo and search, **crash-safe
+  atomic save** (same-directory temp file plus rename, so a failure never
+  leaves a corrupt file), and **external-change detection** via `notify` plus a
+  content fingerprint (an edit made by another program to the open file is
+  noticed and the user is warned). Opening the external editor is a first-class
+  option: from the explorer, `e` edits in VELTOR and `o` opens the file in
+  `$EDITOR`/`$VISUAL` (configurable, platform default otherwise), suspending and
+  restoring the TUI. (`tui-textarea` is pinned to an older ratatui/crossterm, so
+  the editing model is VELTOR's own and rendered with its ratatui.)
 - External Git tool delegation (Phase 2): advanced operations (merge, rebase,
   cherry-pick, conflict resolution, the advanced graph) are delegated to a
   mature TUI. VELTOR detects `lazygit`/`gitui` on `PATH` (or an explicit path),

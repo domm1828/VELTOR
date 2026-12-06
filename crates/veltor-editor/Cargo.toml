@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Text editing (MVP: tui-textarea) and external editor launch."
+description = "Text editing (MVP), atomic save, external-change detection and external editor launch."
 
 [dependencies]
+notify = "6.1.1"
+
+[dev-dependencies]
+tempfile = "3.14.0"

@@ -7,6 +7,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Remote work over SSH (Phase 4): SFTP, a remote directory model and safe
+  remote editing. `veltor-ssh` gains an SFTP client (`russh-sftp`) to list
+  directories, read and write files, read a file's version, and transfer files
+  both ways; a remote shell channel (PTY) for the remote terminal; and a remote
+  editing model that records a file's **size+mtime fingerprint at open and
+  refuses to save if the server copy changed** (a conflict the UI surfaces
+  instead of overwriting). The conflict logic and remote-path/listing helpers
+  are unit-tested; the SFTP and PTY calls are network-facing (not CI-tested).
 - SSH foundations (Phase 4): the SSH layer (`veltor-ssh`) gains profile import
   and a non-negotiable host-key policy. `~/.ssh/config` is parsed and resolved
   (`Host` blocks with `HostName`/`Port`/`User`/`IdentityFile`/`ProxyJump`,

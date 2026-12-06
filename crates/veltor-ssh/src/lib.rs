@@ -21,12 +21,16 @@ pub mod config;
 pub mod error;
 pub mod keys;
 pub mod known_hosts;
+pub mod remote;
+pub mod sftp;
 
 pub use client::{connect, AuthMethod, ExecOutput, HostKeyPolicy, SeenHostKey, Session};
 pub use config::{parse_ssh_config, resolve, HostBlock, HostProfile};
 pub use error::SshError;
 pub use keys::{check_key_permissions, key_for_auth, load_private_key};
 pub use known_hosts::KnownHosts;
+pub use remote::{remote_join, Conflict, RemoteDocument, RemoteEntry, RemoteFingerprint};
+pub use sftp::Sftp;
 
 /// Crate name, exposed for diagnostics and smoke tests.
 pub const CRATE_NAME: &str = "veltor-ssh";

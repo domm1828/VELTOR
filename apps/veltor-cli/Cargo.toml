@@ -12,5 +12,8 @@ name = "veltor"
 path = "src/main.rs"
 
 [dependencies]
-veltor-core.workspace = true
+anyhow = "1.0.105"
+crossterm = "0.29.0"
+ratatui = "0.30.2"
 veltor-ui.workspace = true
+veltor-terminal.workspace = true

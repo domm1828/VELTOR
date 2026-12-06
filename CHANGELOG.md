@@ -7,6 +7,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- SSH foundations (Phase 4): the SSH layer (`veltor-ssh`) gains profile import
+  and a non-negotiable host-key policy. `~/.ssh/config` is parsed and resolved
+  (`Host` blocks with `HostName`/`Port`/`User`/`IdentityFile`/`ProxyJump`,
+  wildcards, "first value wins"). Host keys are verified against `known_hosts`:
+  an unknown key is shown as a fingerprint for confirmation (trust on first
+  use), and a **changed key blocks the connection** (possible MITM).
+  Private-key permissions are validated before a key is read (Unix mode check),
+  and authentication is by key or SSH agent only — **no password is ever stored
+  in plaintext**. The live async client (`russh`/`tokio`: connect, host-key
+  check, key/agent auth, command exec) is network-facing and exercised against
+  real servers rather than in CI.
 - Advanced editor (Phase 3): the editor's text structure is now a **rope**
   (`ropey`), so edits and line lookups stay cheap on large files and undo/redo
   snapshots are nearly free. **Several files open at once** as tabs

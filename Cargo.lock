@@ -3814,6 +3814,9 @@ name = "veltor-ssh"
 version = "0.0.0"
 dependencies = [
  "russh",
+ "serde",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

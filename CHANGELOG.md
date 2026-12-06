@@ -7,6 +7,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- SSH tunnels, reconnection and a local/remote indicator (Phase 4): explicit
+  port forwarding and a permanent sense of place. `veltor-ssh` gains a tunnel
+  model (local `-L`, remote `-R`, dynamic `-D`) with a status table
+  (create/list/state/close), an exponential reconnection backoff (doubling to a
+  cap, capped attempts), a connection history, and a session-location type. The
+  TUI top bar now **always shows whether the active session is local or a
+  remote `user@host`**, highlighted when remote, so production work is never
+  mistaken for local. The tunnel model, backoff, history and indicator are
+  unit-tested; the live forwarders are network-facing.
 - Remote work over SSH (Phase 4): SFTP, a remote directory model and safe
   remote editing. `veltor-ssh` gains an SFTP client (`russh-sftp`) to list
   directories, read and write files, read a file's version, and transfer files

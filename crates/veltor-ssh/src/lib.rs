@@ -16,21 +16,27 @@
 //! The host-key policy is non-negotiable (plan §9): an unknown key is shown and
 //! confirmed (TOFU), a changed key is blocked.
 
+pub mod backoff;
 pub mod client;
 pub mod config;
 pub mod error;
 pub mod keys;
 pub mod known_hosts;
 pub mod remote;
+pub mod session_info;
 pub mod sftp;
+pub mod tunnel;
 
+pub use backoff::Backoff;
 pub use client::{connect, AuthMethod, ExecOutput, HostKeyPolicy, SeenHostKey, Session};
 pub use config::{parse_ssh_config, resolve, HostBlock, HostProfile};
 pub use error::SshError;
 pub use keys::{check_key_permissions, key_for_auth, load_private_key};
 pub use known_hosts::KnownHosts;
 pub use remote::{remote_join, Conflict, RemoteDocument, RemoteEntry, RemoteFingerprint};
+pub use session_info::{ConnectionHistory, ConnectionOutcome, ConnectionRecord, SessionLocation};
 pub use sftp::Sftp;
+pub use tunnel::{Tunnel, TunnelKind, TunnelSpec, TunnelState, TunnelTable};
 
 /// Crate name, exposed for diagnostics and smoke tests.
 pub const CRATE_NAME: &str = "veltor-ssh";

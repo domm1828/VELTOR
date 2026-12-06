@@ -45,6 +45,7 @@ use veltor_editor::{
 use veltor_files::{list_dir, preview_text, Entry, TextPreview, TreeConfig, Workspace};
 use veltor_git::{BranchInfo, CommitInfo, Repo, ToolSearch};
 use veltor_i18n::{I18n, Lang};
+use veltor_ssh::SessionLocation;
 use veltor_terminal::{PtySession, SessionConfig, SessionManager};
 use veltor_ui::input::Action;
 use veltor_ui::{CommandPalette, InputRouter, PaletteItem, Routed, Theme};
@@ -210,6 +211,9 @@ struct App {
     git_tool_pref: String,
     /// A pending request to suspend the TUI and run a process (name + command).
     pending_launch: Option<(String, Command)>,
+    /// Where the active session runs (local, or a remote host): shown
+    /// permanently in the top bar so remote work is never mistaken for local.
+    session_location: SessionLocation,
     hint: String,
     /// Last known terminal body size (cols, rows), excluding tab/status bars.
     size: (u16, u16),
@@ -248,6 +252,7 @@ impl App {
             editor: None,
             git_tool_pref,
             pending_launch: None,
+            session_location: SessionLocation::Local,
             hint: default_hint(),
             size: (cols, rows),
             next_tab: 2,
@@ -787,13 +792,30 @@ impl App {
         ])
         .areas(area);
 
+        // The top bar: session tabs on the left, a permanent local/remote
+        // indicator on the right (highlighted when the session is remote).
+        let indicator = self.session_location.indicator();
+        let ind_width = (indicator.chars().count() as u16 + 2).min(tabs_area.width);
+        let [tabs_left, ind_area] =
+            Layout::horizontal([Constraint::Min(0), Constraint::Length(ind_width)])
+                .areas(tabs_area);
         let labels = self.sessions.labels();
         veltor_ui::render_tabs(
             frame,
-            tabs_area,
+            tabs_left,
             &labels,
             self.sessions.active_index(),
             self.theme,
+        );
+        let styles = self.theme.styles();
+        let ind_style = if self.session_location.is_remote() {
+            styles.warning
+        } else {
+            styles.status_bar
+        };
+        frame.render_widget(
+            Paragraph::new(format!(" {indicator} ")).style(ind_style),
+            ind_area,
         );
 
         if let Some(session) = self.sessions.active() {

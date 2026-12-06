@@ -2,14 +2,31 @@
 //!
 //! Part of the VELTOR workspace. See `docs/architecture.md`.
 //!
-//! Phase 0 spike (issue #3). Two findings are captured here:
+//! Phase 0 spike (issue #3) proved `russh` builds on Windows, Linux and macOS
+//! with the `ring` backend (avoiding the `aws-lc-sys` NASM requirement on
+//! Windows) and established the host-key policy below. Phase 4 (issue #13)
+//! builds the SSH layer on top:
 //!
-//! 1. **Viability:** `russh` builds and links on Windows, Linux and macOS using
-//!    the `ring` crypto backend, which avoids the `aws-lc-sys` NASM requirement
-//!    on Windows (recorded in the PR).
-//! 2. **Security policy:** host-key verification is the security-critical part
-//!    (plan §4.3, §9) and is implemented and tested here. A changed host key
-//!    must block the connection. The live async client lands in Phase 4.
+//! - [`config`] — parse and resolve `~/.ssh/config` into a [`config::HostProfile`].
+//! - [`known_hosts`] — parse `known_hosts` and reach a host-key verdict.
+//! - [`keys`] — validate private-key permissions, then load a key.
+//! - [`client`] — the live async client: connect, verify the host key,
+//!   authenticate by key or agent, run commands. Network-facing, not CI-tested.
+//!
+//! The host-key policy is non-negotiable (plan §9): an unknown key is shown and
+//! confirmed (TOFU), a changed key is blocked.
+
+pub mod client;
+pub mod config;
+pub mod error;
+pub mod keys;
+pub mod known_hosts;
+
+pub use client::{connect, AuthMethod, ExecOutput, HostKeyPolicy, SeenHostKey, Session};
+pub use config::{parse_ssh_config, resolve, HostBlock, HostProfile};
+pub use error::SshError;
+pub use keys::{check_key_permissions, key_for_auth, load_private_key};
+pub use known_hosts::KnownHosts;
 
 /// Crate name, exposed for diagnostics and smoke tests.
 pub const CRATE_NAME: &str = "veltor-ssh";

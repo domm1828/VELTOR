@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Result, StorageError};
 
 /// The config schema version this build writes and migrates up to.
-pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+pub const CURRENT_SCHEMA_VERSION: u32 = 3;
 
 /// A reference to a secret held in the OS keyring. It deliberately has no field
 /// that can hold the secret value itself.
@@ -20,6 +20,15 @@ pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 pub struct SecretRef {
     /// The keyring entry name where the real secret lives.
     pub keyring_key: String,
+}
+
+/// Git-related settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GitConfig {
+    /// External Git tool to delegate advanced operations to (e.g. `lazygit`,
+    /// `gitui`). Empty means auto-detect from a built-in candidate list.
+    pub external_tool: String,
 }
 
 /// The persisted application configuration.
@@ -34,6 +43,9 @@ pub struct Config {
     /// Named references to secrets in the OS keyring (never the secrets).
     #[serde(default)]
     pub secrets: BTreeMap<String, SecretRef>,
+    /// Git settings, including the optional external tool for delegation.
+    #[serde(default)]
+    pub git: GitConfig,
 }
 
 impl Default for Config {
@@ -43,6 +55,7 @@ impl Default for Config {
             language: "en".to_owned(),
             theme: "default".to_owned(),
             secrets: BTreeMap::new(),
+            git: GitConfig::default(),
         }
     }
 }
@@ -103,6 +116,12 @@ fn migrate(value: &mut toml::Value, from: u32) -> Result<()> {
             .entry("theme")
             .or_insert_with(|| toml::Value::String("default".to_owned()));
         table.insert("schema_version".to_owned(), toml::Value::Integer(2));
+    }
+
+    // v2 -> v3: added the `[git]` section. Nothing to move; a missing section
+    // defaults to `GitConfig::default()` on deserialization.
+    if from < 3 {
+        table.insert("schema_version".to_owned(), toml::Value::Integer(3));
     }
 
     Ok(())
@@ -171,6 +190,25 @@ mod tests {
         // ...and there is no place for a raw secret value. SecretRef has no such
         // field, so a plaintext token can never be serialized here.
         assert!(!toml.contains("password"), "{toml}");
+    }
+
+    #[test]
+    fn git_external_tool_defaults_and_persists() {
+        // A v2 file (no [git] section) migrates to v3 with an empty tool.
+        let v2 = r#"
+            schema_version = 2
+            language = "en"
+            theme = "default"
+        "#;
+        let config = Config::from_toml_str(v2).unwrap();
+        assert_eq!(config.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(config.git.external_tool, "");
+
+        // Setting it round-trips through TOML.
+        let mut config = Config::default();
+        config.git.external_tool = "lazygit".to_owned();
+        let parsed = Config::from_toml_str(&config.to_toml_string().unwrap()).unwrap();
+        assert_eq!(parsed.git.external_tool, "lazygit");
     }
 
     #[test]

@@ -7,6 +7,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- External Git tool delegation (Phase 2): advanced operations (merge, rebase,
+  cherry-pick, conflict resolution, the advanced graph) are delegated to a
+  mature TUI. VELTOR detects `lazygit`/`gitui` on `PATH` (or an explicit path),
+  configurable via `git.external_tool` in the TOML config; from the Git overlay
+  (`o`) or the palette it suspends the TUI, runs the tool on the active
+  repository, and restores. When no tool is installed it says so clearly and
+  never crashes.
 - Everyday Git flow (Phase 2): a native Git engine (`veltor-git`, via `git2`)
   with repository detection, working-tree status, per-file staging/unstaging and
   diff, commit history, local branches with checkout, and a basic stash. Every

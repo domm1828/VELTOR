@@ -14,6 +14,7 @@
 //! print that precise command in its dialog. Advanced operations are delegated
 //! to an external tool (issue #10).
 
+pub mod delegate;
 mod error;
 
 use std::path::Path;
@@ -23,6 +24,7 @@ use git2::{
     Signature, Sort, StashFlags, Status, StatusOptions,
 };
 
+pub use delegate::{find_git_tool, GitTool, ToolSearch, DEFAULT_GIT_TOOLS};
 pub use error::GitError;
 
 /// Crate name, exposed for diagnostics and smoke tests.

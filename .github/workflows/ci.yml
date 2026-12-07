@@ -81,11 +81,16 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-fuzz
+      # The installed cargo-fuzz is a musl binary, so its default target is
+      # musl — whose static libc is incompatible with the ASan sanitizer. Build
+      # the fuzz targets for the gnu host explicitly instead.
+      - name: Add gnu target
+        run: rustup target add --toolchain nightly x86_64-unknown-linux-gnu
       # A short run of each target on every PR — enough to catch a parser that
       # panics on malformed input, without a long fuzzing campaign in CI.
       - name: Fuzz escape parser
-        run: cargo +nightly fuzz run escape_parser -- -runs=50000 -max_total_time=30
+        run: cargo +nightly fuzz run --target x86_64-unknown-linux-gnu escape_parser -- -runs=50000 -max_total_time=30
       - name: Fuzz ssh_config parser
-        run: cargo +nightly fuzz run ssh_config -- -runs=50000 -max_total_time=30
+        run: cargo +nightly fuzz run --target x86_64-unknown-linux-gnu ssh_config -- -runs=50000 -max_total_time=30
       - name: Fuzz toml_config parser
-        run: cargo +nightly fuzz run toml_config -- -runs=50000 -max_total_time=30
+        run: cargo +nightly fuzz run --target x86_64-unknown-linux-gnu toml_config -- -runs=50000 -max_total_time=30

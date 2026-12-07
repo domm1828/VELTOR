@@ -964,10 +964,12 @@ impl App {
             ..SessionConfig::default()
         })?);
         let tr = i18n();
+        let router = InputRouter::default();
+        let palette = CommandPalette::new(palette_items(router.keymap()));
         Ok(App {
             sessions,
-            router: InputRouter::default(),
-            palette: CommandPalette::new(palette_items()),
+            router,
+            palette,
             theme,
             overlay: Overlay::None,
             explorer: None,
@@ -1260,6 +1262,7 @@ impl App {
                 if let Some(item) = self.palette.selected_item() {
                     let id = item.id.clone();
                     self.overlay = Overlay::None;
+                    self.palette.record_use(&id);
                     self.run_command(&id);
                 }
             }
@@ -3857,39 +3860,83 @@ fn discover_repo_root() -> Option<PathBuf> {
 
 /// The commands offered by the palette. Each `id` is handled in
 /// [`App::run_command`].
-fn palette_items() -> Vec<PaletteItem> {
+fn palette_items(keymap: &veltor_ui::input::Keymap) -> Vec<PaletteItem> {
+    // The shortcut text for an action, resolved from the live keymap (so a
+    // rebind updates the palette) and prefixed with the command-mode key.
+    let sc = |action: Action| {
+        keymap
+            .binding_for(action)
+            .map(|c| format!("^G {c}"))
+            .unwrap_or_default()
+    };
     vec![
-        PaletteItem::with_keywords("quit", "Quit VELTOR", "exit close"),
-        PaletteItem::with_keywords("new-session", "New terminal session", "tab open shell"),
-        PaletteItem::with_keywords("next-session", "Next session", "tab"),
-        PaletteItem::with_keywords("prev-session", "Previous session", "tab"),
-        PaletteItem::with_keywords("close-session", "Close session", "tab"),
-        PaletteItem::with_keywords("theme-picker", "Theme: choose…", "color appearance picker"),
-        PaletteItem::with_keywords("theme-cycle", "Cycle theme", "color appearance"),
-        PaletteItem::with_keywords("theme-default", "Theme: Default", "color"),
-        PaletteItem::with_keywords("theme-no-color", "Theme: No color", "accessibility nocolor"),
+        PaletteItem::with_keywords("quit", "Quit VELTOR", "exit close")
+            .with_description("Leave VELTOR")
+            .with_shortcut(sc(Action::Quit)),
+        PaletteItem::with_keywords("new-session", "New terminal session", "tab open shell")
+            .with_description("Open a new terminal tab")
+            .with_shortcut(sc(Action::NewSession)),
+        PaletteItem::with_keywords("next-session", "Next session", "tab")
+            .with_description("Go to the next tab")
+            .with_shortcut(sc(Action::NextSession)),
+        PaletteItem::with_keywords("prev-session", "Previous session", "tab")
+            .with_description("Go to the previous tab")
+            .with_shortcut(sc(Action::PrevSession)),
+        PaletteItem::with_keywords("close-session", "Close session", "tab")
+            .with_description("Close the current tab")
+            .with_shortcut(sc(Action::CloseSession)),
+        PaletteItem::with_keywords("theme-picker", "Theme: choose…", "color appearance picker")
+            .with_description("Pick a theme with live preview"),
+        PaletteItem::with_keywords("theme-cycle", "Cycle theme", "color appearance")
+            .with_description("Switch to the next theme"),
+        PaletteItem::with_keywords("theme-default", "Theme: Default", "color")
+            .with_description("Colored default theme"),
+        PaletteItem::with_keywords("theme-no-color", "Theme: No color", "accessibility nocolor")
+            .with_description("Text attributes only, for NO_COLOR"),
         PaletteItem::with_keywords(
             "theme-high-contrast",
             "Theme: High contrast",
             "accessibility a11y vision",
-        ),
-        PaletteItem::new("focus-explorer", "Focus Explorer"),
-        PaletteItem::new("focus-git", "Focus Git"),
+        )
+        .with_description("High-contrast black and white"),
+        PaletteItem::new("focus-explorer", "Focus Explorer")
+            .with_description("Browse files")
+            .with_shortcut(sc(Action::FocusExplorer)),
+        PaletteItem::new("focus-git", "Focus Git")
+            .with_description("Working tree, commits, branches")
+            .with_shortcut(sc(Action::FocusGit)),
         PaletteItem::with_keywords(
             "git-external",
             "Open external Git tool",
             "lazygit gitui merge rebase",
-        ),
-        PaletteItem::new("focus-terminal", "Focus Terminal"),
-        PaletteItem::new("focus-monitor", "Focus Monitor"),
-        PaletteItem::new("focus-tasks", "Focus Tasks"),
-        PaletteItem::new("focus-mcp", "Focus MCP"),
-        PaletteItem::new("new-tab-profile", "New tab (choose shell…)"),
-        PaletteItem::new("focus-agents", "Focus Agents"),
-        PaletteItem::new("agent-claude-code", "Launch agent: Claude Code"),
-        PaletteItem::new("agent-codex", "Launch agent: Codex"),
-        PaletteItem::new("agent-gemini", "Launch agent: Gemini"),
-        PaletteItem::new("help", "Help"),
+        )
+        .with_description("Delegate to lazygit/gitui"),
+        PaletteItem::new("focus-terminal", "Focus Terminal")
+            .with_description("Return focus to the shell")
+            .with_shortcut(sc(Action::FocusTerminal)),
+        PaletteItem::new("focus-monitor", "Focus Monitor")
+            .with_description("CPU, memory and processes")
+            .with_shortcut(sc(Action::FocusMonitor)),
+        PaletteItem::new("focus-tasks", "Focus Tasks")
+            .with_description("Running tasks and sessions")
+            .with_shortcut(sc(Action::FocusTasks)),
+        PaletteItem::new("focus-mcp", "Focus MCP")
+            .with_description("MCP servers and tools")
+            .with_shortcut(sc(Action::FocusMcp)),
+        PaletteItem::new("new-tab-profile", "New tab (choose shell…)")
+            .with_description("New tab with a chosen shell"),
+        PaletteItem::new("focus-agents", "Focus Agents")
+            .with_description("AI agents and approval queue")
+            .with_shortcut(sc(Action::FocusAgents)),
+        PaletteItem::new("agent-claude-code", "Launch agent: Claude Code")
+            .with_description("Start Claude Code in a new tab"),
+        PaletteItem::new("agent-codex", "Launch agent: Codex")
+            .with_description("Start Codex in a new tab"),
+        PaletteItem::new("agent-gemini", "Launch agent: Gemini")
+            .with_description("Start Gemini in a new tab"),
+        PaletteItem::new("help", "Help")
+            .with_description("Keyboard reference")
+            .with_shortcut(sc(Action::Help)),
     ]
 }
 

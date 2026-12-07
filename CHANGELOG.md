@@ -7,6 +7,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Richer command palette in the TUI (issue #80): each command now shows a
+  dimmed description and, when it has a keymap binding, its shortcut
+  right-aligned (resolved live from the keymap, so a rebind updates it). The
+  fuzzy filter already highlighted matched characters; recently run commands now
+  sort first, without overriding a strong match. Added `description`/`shortcut`
+  to `PaletteItem` and `CommandPalette::record_use` in `veltor-ui`.
 - Consistent overlay chrome across the TUI (issue #79): a reusable
   `render_overlay` helper (themed border, top title, bottom key-hint footer and
   the inner body rect) and a `render_empty_state` helper in `veltor-ui`. Every

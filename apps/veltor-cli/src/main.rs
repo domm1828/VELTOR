@@ -833,6 +833,7 @@ enum Overlay {
     Mcp,
     Help,
     Profiles,
+    Theme,
 }
 
 /// Which pane of the agents overlay has the keyboard.
@@ -907,6 +908,9 @@ struct App {
     /// Detected shell profiles and selection, for the new-tab profile picker.
     profiles: Vec<veltor_terminal::ShellProfile>,
     profile_sel: usize,
+    /// Theme picker: selection index and the theme to restore on cancel.
+    theme_sel: usize,
+    theme_original: Theme,
     /// Configured external Git tool (empty = auto-detect), from the TOML config.
     git_tool_pref: String,
     /// A pending request to suspend the TUI and run a process (name + command).
@@ -938,6 +942,12 @@ impl App {
             .and_then(|p| veltor_storage::Config::load(&p))
             .map(|c| c.git.external_tool)
             .unwrap_or_default();
+        // Best-effort: restore the saved theme.
+        let theme = veltor_storage::Config::default_path()
+            .and_then(|p| veltor_storage::Config::load(&p))
+            .ok()
+            .and_then(|c| Theme::from_name(&c.theme))
+            .unwrap_or_default();
         let mcp_servers = load_mcp_servers();
         let cwd = std::env::current_dir().ok();
         let ctx_cwd = cwd.as_deref().map(shorten_path).unwrap_or_default();
@@ -958,7 +968,7 @@ impl App {
             sessions,
             router: InputRouter::default(),
             palette: CommandPalette::new(palette_items()),
-            theme: Theme::default(),
+            theme,
             overlay: Overlay::None,
             explorer: None,
             git: None,
@@ -987,6 +997,8 @@ impl App {
             ctx_last_refresh: std::time::Instant::now(),
             profiles: Vec::new(),
             profile_sel: 0,
+            theme_sel: 0,
+            theme_original: theme,
             git_tool_pref,
             pending_launch: None,
             session_location: SessionLocation::Local,
@@ -1210,6 +1222,10 @@ impl App {
                 self.on_profiles_key(key);
                 return Ok(());
             }
+            Overlay::Theme => {
+                self.on_theme_key(key);
+                return Ok(());
+            }
             Overlay::None => {}
         }
         // F1 opens help from the terminal without the prefix.
@@ -1313,6 +1329,7 @@ impl App {
                     self.should_quit = true;
                 }
             }
+            "theme-picker" => self.open_theme_picker(),
             "theme-cycle" => self.set_theme(self.theme.next()),
             "theme-default" => self.set_theme(Theme::Default),
             "theme-no-color" => self.set_theme(Theme::NoColor),
@@ -1356,7 +1373,18 @@ impl App {
 
     fn set_theme(&mut self, theme: Theme) {
         self.theme = theme;
+        self.persist_theme();
         self.hint = format!("Theme: {}", theme.name());
+    }
+
+    /// Best-effort: save the current theme to the config so it is restored on
+    /// the next run. A missing or unwritable config is ignored.
+    fn persist_theme(&self) {
+        if let Ok(path) = veltor_storage::Config::default_path() {
+            let mut config = veltor_storage::Config::load(&path).unwrap_or_default();
+            config.theme = self.theme.name().to_owned();
+            let _ = config.save(&path);
+        }
     }
 
     fn focus(&mut self, panel: &str) {
@@ -1727,6 +1755,7 @@ impl App {
             Overlay::Mcp => self.draw_mcp(frame, area),
             Overlay::Help => self.draw_help(frame, area),
             Overlay::Profiles => self.draw_profiles(frame, area),
+            Overlay::Theme => self.draw_theme_picker(frame, area),
             // Drawn full-screen above (early return); unreachable here.
             Overlay::Editor => {}
             Overlay::None => {}
@@ -2825,6 +2854,69 @@ impl App {
         }
     }
 
+    /// Open the theme picker, which previews a theme live as the selection
+    /// moves and persists it on Enter (or reverts on Esc).
+    fn open_theme_picker(&mut self) {
+        self.theme_original = self.theme;
+        self.theme_sel = Theme::ALL
+            .iter()
+            .position(|t| *t == self.theme)
+            .unwrap_or(0);
+        self.overlay = Overlay::Theme;
+        self.hint = "↑↓ preview · Enter apply · Esc cancel".to_owned();
+    }
+
+    fn on_theme_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc => {
+                // Revert the live preview.
+                self.theme = self.theme_original;
+                self.overlay = Overlay::None;
+                self.hint = self.tr.t("hint.default").to_owned();
+            }
+            KeyCode::Up => {
+                self.theme_sel = self.theme_sel.saturating_sub(1);
+                self.theme = Theme::ALL[self.theme_sel];
+            }
+            KeyCode::Down => {
+                self.theme_sel = (self.theme_sel + 1).min(Theme::ALL.len() - 1);
+                self.theme = Theme::ALL[self.theme_sel];
+            }
+            KeyCode::Enter => {
+                self.theme = Theme::ALL[self.theme_sel];
+                self.persist_theme();
+                self.overlay = Overlay::None;
+                self.hint = format!("Theme: {}", self.theme.name());
+            }
+            _ => {}
+        }
+    }
+
+    fn draw_theme_picker(&self, frame: &mut Frame, area: Rect) {
+        let styles = self.theme.styles();
+        let width = 34u16.min(area.width);
+        let height = (Theme::ALL.len() as u16 + 2).clamp(3, area.height);
+        let rect = veltor_ui::centered_rect(area, width, height);
+        frame.render_widget(Clear, rect);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(styles.palette_border)
+            .title(" Theme ");
+        let inner = block.inner(rect);
+        frame.render_widget(block, rect);
+
+        let items: Vec<ListItem> = Theme::ALL
+            .iter()
+            .map(|t| ListItem::new(format!(" {} ", t.name())))
+            .collect();
+        let list = List::new(items)
+            .style(styles.palette_item)
+            .highlight_style(styles.palette_selected.add_modifier(Modifier::BOLD));
+        let mut state = ListState::default();
+        state.select(Some(self.theme_sel.min(Theme::ALL.len() - 1)));
+        frame.render_stateful_widget(list, inner, &mut state);
+    }
+
     /// Open the new-tab shell-profile picker.
     fn open_profiles(&mut self) {
         self.profiles = veltor_terminal::detect_profiles();
@@ -3780,6 +3872,7 @@ fn palette_items() -> Vec<PaletteItem> {
         PaletteItem::with_keywords("next-session", "Next session", "tab"),
         PaletteItem::with_keywords("prev-session", "Previous session", "tab"),
         PaletteItem::with_keywords("close-session", "Close session", "tab"),
+        PaletteItem::with_keywords("theme-picker", "Theme: choose…", "color appearance picker"),
         PaletteItem::with_keywords("theme-cycle", "Cycle theme", "color appearance"),
         PaletteItem::with_keywords("theme-default", "Theme: Default", "color"),
         PaletteItem::with_keywords("theme-no-color", "Theme: No color", "accessibility nocolor"),

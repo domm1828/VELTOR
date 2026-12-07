@@ -56,6 +56,9 @@ Press **Ctrl+G** for the command prefix, then:
 | `q` | quit |
 | PgUp / PgDn | scroll |
 
+Open the command palette (`p`) for more: "Theme: choose…" opens a theme
+picker that previews each theme live and saves your choice for next time.
+
 In the file explorer, `e` opens the selected file in the editor, `o` in
 `$EDITOR`, and `y` copies its path. In the editor, `Ctrl+S` saves, `Ctrl+F`
 finds, `Ctrl+Z`/`Ctrl+Y` undo/redo, and `Ctrl+C`/`Ctrl+V` copy the current line

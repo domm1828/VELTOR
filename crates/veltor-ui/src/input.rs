@@ -217,6 +217,8 @@ pub enum Action {
     FocusMonitor,
     /// Focus the tasks panel.
     FocusTasks,
+    /// Focus the MCP panel.
+    FocusMcp,
     /// Open a new terminal session (tab).
     NewSession,
     /// Switch to the next terminal session.
@@ -319,6 +321,7 @@ impl Keymap {
             (Chord::plain('a'), Action::FocusAgents),
             (Chord::plain('m'), Action::FocusMonitor),
             (Chord::plain('k'), Action::FocusTasks),
+            (Chord::plain('i'), Action::FocusMcp),
             (Chord::plain('q'), Action::Quit),
             // Terminal sessions (tabs) and scrollback.
             (Chord::plain('c'), Action::NewSession),

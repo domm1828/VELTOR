@@ -15,6 +15,7 @@ path = "src/main.rs"
 anyhow = "1.0.105"
 crossterm = "0.29.0"
 ratatui = "0.30.2"
+serde_json = "1.0.156"
 veltor-core.workspace = true
 veltor-ui.workspace = true
 veltor-terminal.workspace = true

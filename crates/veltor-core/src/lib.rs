@@ -20,6 +20,7 @@ pub mod notify;
 pub mod runtime;
 pub mod session_store;
 pub mod state;
+pub mod tasks;
 
 pub use command::Command;
 pub use error::{CoreError, Result};
@@ -28,6 +29,7 @@ pub use notify::{Channel, Notification, NotificationCenter, NotificationKind, Ur
 pub use runtime::{Core, CoreClosed, CoreHandle};
 pub use session_store::{JsonFileSessionStore, SessionStore};
 pub use state::{AppState, Session, Workspace};
+pub use tasks::{Task, TaskKind, TaskStatus, TaskTable};
 
 /// Crate name, exposed for diagnostics and smoke tests.
 pub const CRATE_NAME: &str = "veltor-core";

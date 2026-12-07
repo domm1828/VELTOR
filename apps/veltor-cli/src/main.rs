@@ -76,6 +76,7 @@ fn main() -> ExitCode {
         Some("context") => context_cmd(&args[1..]),
         Some("mcp") => mcp_cmd(&args[1..]),
         Some("monitor") => monitor_cmd(&args[1..]),
+        Some("docker") => docker_cmd(),
         Some("tui") | None => match run_tui() {
             Ok(code) => code,
             Err(err) => {
@@ -110,6 +111,7 @@ fn print_help() {
     println!("    context preview <files...>   Preview AI context (tokens) and scan for secrets");
     println!("    mcp tools <command> [args...]  Start a declared MCP server and list its tools");
     println!("    monitor [--sort cpu|mem] [--top N]  Show local CPU/RAM/swap/disk/net/processes");
+    println!("    docker         List running containers (only if Docker is installed)");
     println!();
     println!("OPTIONS:");
     println!("    -h, --help     Print this help");
@@ -666,6 +668,54 @@ fn monitor_cmd(rest: &[String]) -> ExitCode {
     }
 
     ExitCode::SUCCESS
+}
+
+/// `veltor docker` — list running containers if Docker is installed; otherwise
+/// say so plainly without failing hard (issue #25). Docker is never assumed.
+fn docker_cmd() -> ExitCode {
+    use std::process::Command;
+
+    use veltor_monitor::{docker_available, parse_ps, ps_command};
+
+    if !docker_available() {
+        println!("Docker is not installed — the Docker view is unavailable.");
+        return ExitCode::SUCCESS;
+    }
+
+    let (program, args) = ps_command();
+    match Command::new(program).args(&args).output() {
+        Ok(out) if out.status.success() => {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let containers = parse_ps(&text);
+            if containers.is_empty() {
+                println!("Docker is running; no containers are up.");
+            } else {
+                println!("Running containers ({}):", containers.len());
+                println!("  {:<14} {:<28} {:<16} STATUS", "ID", "IMAGE", "NAME");
+                for c in &containers {
+                    let short_id: String = c.id.chars().take(12).collect();
+                    println!(
+                        "  {short_id:<14} {:<28} {:<16} {}",
+                        c.image, c.name, c.status
+                    );
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        Ok(out) => {
+            // Docker CLI present but the daemon is unreachable: report, don't crash.
+            let err = String::from_utf8_lossy(&out.stderr);
+            eprintln!(
+                "veltor: docker is installed but not responding: {}",
+                err.trim()
+            );
+            ExitCode::from(1)
+        }
+        Err(e) => {
+            eprintln!("veltor: could not run docker: {e}");
+            ExitCode::from(1)
+        }
+    }
 }
 
 /// Set up the terminal, run the event loop, and restore on exit.

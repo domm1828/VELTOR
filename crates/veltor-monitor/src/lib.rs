@@ -7,9 +7,11 @@
 
 use sysinfo::{System, MINIMUM_CPU_UPDATE_INTERVAL};
 
+pub mod docker;
 pub mod local;
 pub mod remote;
 
+pub use docker::{docker_available, docker_path, parse_ps, ps_command, Container};
 pub use local::{
     collect_local, format_bytes, sort_processes, CpuMetrics, DiskMetrics, LocalReport,
     MemoryMetrics, NetMetrics, ProcessInfo, ProcessSort, SystemLoad, Temperature,

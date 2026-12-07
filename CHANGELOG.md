@@ -7,6 +7,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Optional Docker integration and task management (Phase 6): DevOps that never
+  assumes Docker is present. `veltor-monitor` detects the `docker` CLI on `PATH`
+  and, when present, lists running containers with a **read-only** `docker ps`
+  (parsed into id/image/name/status); when absent the feature is simply
+  unavailable, never a crash, and a present-but-unresponsive daemon is reported
+  rather than fatal. `veltor-core` gains a `TaskTable` that tracks commands and
+  jobs in flight (per terminal, SSH session and agent) with a status lifecycle
+  (running → succeeded/failed/cancelled) that never regresses once finished. The
+  CLI gains `veltor docker`. Docker detection and the `ps` parser, and the task
+  table, are unit-tested; running `docker` is exercised only where it is
+  installed, and the interactive task view is a follow-up.
 - Remote logs with filters and notifications (Phase 6): observability and
   attention without watching the screen. `veltor-ssh` gains a remote log reader
   that builds a **read-only** `tail`/`journalctl` command over the existing SSH

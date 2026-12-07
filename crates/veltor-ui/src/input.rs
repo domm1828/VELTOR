@@ -215,6 +215,8 @@ pub enum Action {
     FocusAgents,
     /// Focus the system monitor panel.
     FocusMonitor,
+    /// Focus the tasks panel.
+    FocusTasks,
     /// Open a new terminal session (tab).
     NewSession,
     /// Switch to the next terminal session.
@@ -316,6 +318,7 @@ impl Keymap {
             (Chord::plain('t'), Action::FocusTerminal),
             (Chord::plain('a'), Action::FocusAgents),
             (Chord::plain('m'), Action::FocusMonitor),
+            (Chord::plain('k'), Action::FocusTasks),
             (Chord::plain('q'), Action::Quit),
             // Terminal sessions (tabs) and scrollback.
             (Chord::plain('c'), Action::NewSession),

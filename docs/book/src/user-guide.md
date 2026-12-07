@@ -45,6 +45,8 @@ Press **Ctrl+G** for the command prefix, then:
 | `p` | command palette |
 | `e` | file explorer |
 | `g` | Git panel |
+| `m` | system monitor panel |
+| `k` | tasks panel |
 | `c` | new tab |
 | `n` / `b` | next / previous tab |
 | `x` | close tab |

@@ -55,6 +55,16 @@ pub struct McpConfig {
     pub servers: Vec<McpServerConfig>,
 }
 
+/// Optional themed shell-prompt integration (opt-in). Empty `tool` means off;
+/// a value is the program name of a detected prompt tool (e.g. `starship`).
+/// VELTOR only marks the sessions it launches with it; it never installs the
+/// tool nor edits the user's shell config.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PromptConfig {
+    pub tool: String,
+}
+
 /// The persisted application configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
@@ -73,6 +83,9 @@ pub struct Config {
     /// Declared MCP servers.
     #[serde(default)]
     pub mcp: McpConfig,
+    /// Optional opt-in themed shell-prompt integration.
+    #[serde(default)]
+    pub prompt: PromptConfig,
 }
 
 impl Default for Config {
@@ -84,6 +97,7 @@ impl Default for Config {
             secrets: BTreeMap::new(),
             git: GitConfig::default(),
             mcp: McpConfig::default(),
+            prompt: PromptConfig::default(),
         }
     }
 }
@@ -267,6 +281,24 @@ mod tests {
         });
         let parsed = Config::from_toml_str(&config.to_toml_string().unwrap()).unwrap();
         assert_eq!(parsed.mcp.servers, config.mcp.servers);
+    }
+
+    #[test]
+    fn prompt_tool_defaults_off_and_persists() {
+        // A v4 file without a [prompt] section defaults to off.
+        let v4 = r#"
+            schema_version = 4
+            language = "en"
+            theme = "default"
+        "#;
+        let config = Config::from_toml_str(v4).unwrap();
+        assert_eq!(config.prompt.tool, "");
+
+        // Opting into a tool round-trips through TOML.
+        let mut config = Config::default();
+        config.prompt.tool = "starship".to_owned();
+        let parsed = Config::from_toml_str(&config.to_toml_string().unwrap()).unwrap();
+        assert_eq!(parsed.prompt.tool, "starship");
     }
 
     #[test]

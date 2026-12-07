@@ -80,6 +80,34 @@ htop, …) do not receive mouse events, and your terminal's native click-drag
 selection may be intercepted — hold **Shift** while selecting to bypass capture
 and copy text the usual way (supported by most terminals).
 
+## Themed shell prompt (opt-in)
+
+The colorful prompt with git status you may know from starship, oh-my-posh or
+oh-my-zsh is drawn by your **shell**, not by VELTOR. VELTOR does not redraw your
+prompt, but it can help you turn one on for the sessions it launches — always
+opt-in, and it never installs anything or edits your shell config.
+
+1. **Install a prompt tool** yourself (VELTOR only detects it, never installs):
+   [starship](https://starship.rs) (`winget install Starship.Starship`, `brew
+   install starship`, …) or [oh-my-posh](https://ohmyposh.dev).
+2. Open the command palette (`p`) → **"Shell prompt…"** and pick the detected
+   tool (or "Off"). The choice is saved. It applies to tabs VELTOR opens from
+   then on, by setting `VELTOR_PROMPT` in their environment.
+3. Add a **one-time snippet** to your shell's startup file so that variable
+   activates the prompt (you add this yourself — VELTOR never edits it), e.g.:
+
+   ```bash
+   # ~/.bashrc  (bash)
+   [ -n "$VELTOR_PROMPT" ] && eval "$(starship init bash)"
+   ```
+   ```powershell
+   # $PROFILE  (PowerShell)
+   if ($env:VELTOR_PROMPT) { Invoke-Expression (&starship init powershell) }
+   ```
+
+Shells you open outside VELTOR, and VELTOR sessions when the option is "Off", are
+unchanged.
+
 ## Language
 
 VELTOR's interface is available in **English** (default) and **Spanish**. Set

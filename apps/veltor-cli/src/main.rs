@@ -850,6 +850,7 @@ enum Overlay {
     Help,
     Profiles,
     Theme,
+    Prompt,
 }
 
 /// Which pane of the agents overlay has the keyboard.
@@ -924,6 +925,11 @@ struct App {
     /// Detected shell profiles and selection, for the new-tab profile picker.
     profiles: Vec<veltor_terminal::ShellProfile>,
     profile_sel: usize,
+    /// Opt-in themed prompt: the chosen tool program (empty = off), the detected
+    /// tools and the picker selection.
+    prompt_tool: String,
+    prompt_tools: Vec<veltor_terminal::PromptTool>,
+    prompt_sel: usize,
     /// Theme picker: selection index and the theme to restore on cancel.
     theme_sel: usize,
     theme_original: Theme,
@@ -962,12 +968,15 @@ impl App {
             .and_then(|p| veltor_storage::Config::load(&p))
             .map(|c| c.git.external_tool)
             .unwrap_or_default();
-        // Best-effort: restore the saved theme.
-        let theme = veltor_storage::Config::default_path()
+        // Best-effort: restore the saved theme and opt-in prompt tool.
+        let saved = veltor_storage::Config::default_path()
             .and_then(|p| veltor_storage::Config::load(&p))
-            .ok()
+            .ok();
+        let theme = saved
+            .as_ref()
             .and_then(|c| Theme::from_name(&c.theme))
             .unwrap_or_default();
+        let prompt_tool = saved.map(|c| c.prompt.tool).unwrap_or_default();
         let mcp_servers = load_mcp_servers();
         let cwd = std::env::current_dir().ok();
         let ctx_cwd = cwd.as_deref().map(shorten_path).unwrap_or_default();
@@ -976,11 +985,13 @@ impl App {
             .map(read_git_context)
             .unwrap_or((None, false));
 
+        let env = prompt_env(&prompt_tool);
         let mut sessions = SessionManager::new();
         sessions.open(PtySession::spawn_with(SessionConfig {
             rows,
             cols,
             label: "shell".to_owned(),
+            env,
             ..SessionConfig::default()
         })?);
         let tr = i18n();
@@ -1019,6 +1030,9 @@ impl App {
             ctx_last_refresh: std::time::Instant::now(),
             profiles: Vec::new(),
             profile_sel: 0,
+            prompt_tool,
+            prompt_tools: Vec::new(),
+            prompt_sel: 0,
             theme_sel: 0,
             theme_original: theme,
             tabs_geom: std::cell::Cell::new(None),
@@ -1254,6 +1268,10 @@ impl App {
                 self.on_theme_key(key);
                 return Ok(());
             }
+            Overlay::Prompt => {
+                self.on_prompt_key(key);
+                return Ok(());
+            }
             Overlay::None => {}
         }
         // F1 opens help from the terminal without the prefix.
@@ -1387,6 +1405,7 @@ impl App {
                 self.theme_sel = rel;
                 self.theme = Theme::ALL[rel];
             }
+            Overlay::Prompt if rel <= self.prompt_tools.len() => self.prompt_sel = rel,
             _ => {}
         }
     }
@@ -1462,6 +1481,13 @@ impl App {
                     self.theme_sel = (self.theme_sel + 1).min(Theme::ALL.len() - 1);
                 }
                 self.theme = Theme::ALL[self.theme_sel];
+            }
+            Overlay::Prompt => {
+                if up {
+                    self.prompt_sel = self.prompt_sel.saturating_sub(1);
+                } else {
+                    self.prompt_sel = (self.prompt_sel + 1).min(self.prompt_tools.len());
+                }
             }
             _ => {}
         }
@@ -1548,6 +1574,7 @@ impl App {
                 }
             }
             "theme-picker" => self.open_theme_picker(),
+            "shell-prompt" => self.open_prompt(),
             "theme-cycle" => self.set_theme(self.theme.next()),
             "theme-default" => self.set_theme(Theme::Default),
             "theme-no-color" => self.set_theme(Theme::NoColor),
@@ -1582,6 +1609,7 @@ impl App {
             rows,
             cols,
             label,
+            env: prompt_env(&self.prompt_tool),
             ..SessionConfig::default()
         })?;
         self.sessions.open(session);
@@ -1979,6 +2007,7 @@ impl App {
             Overlay::Help => self.draw_help(frame, area),
             Overlay::Profiles => self.draw_profiles(frame, area),
             Overlay::Theme => self.draw_theme_picker(frame, area),
+            Overlay::Prompt => self.draw_prompt(frame, area),
             // Drawn full-screen above (early return); unreachable here.
             Overlay::Editor => {}
             Overlay::None => {}
@@ -3082,6 +3111,101 @@ impl App {
         }
     }
 
+    /// Open the opt-in shell-prompt picker: "Off" plus any detected themed
+    /// prompt tools. The choice is persisted and applied to sessions VELTOR
+    /// launches from then on (a one-time rc snippet, see the user guide, makes
+    /// the prompt actually render; VELTOR never edits the user's shell config).
+    fn open_prompt(&mut self) {
+        self.prompt_tools = veltor_terminal::detect_prompt_tools();
+        // Selection 0 is "Off"; 1.. are the detected tools.
+        self.prompt_sel = self
+            .prompt_tools
+            .iter()
+            .position(|t| t.program == self.prompt_tool)
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        self.overlay = Overlay::Prompt;
+        self.hint = "↑↓ select · Enter apply (new tabs) · Esc close".to_owned();
+    }
+
+    fn on_prompt_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc => {
+                self.overlay = Overlay::None;
+                self.hint = self.tr.t("hint.default").to_owned();
+            }
+            KeyCode::Up => self.prompt_sel = self.prompt_sel.saturating_sub(1),
+            KeyCode::Down => {
+                self.prompt_sel = (self.prompt_sel + 1).min(self.prompt_tools.len());
+            }
+            KeyCode::Enter => {
+                self.prompt_tool = if self.prompt_sel == 0 {
+                    String::new()
+                } else {
+                    self.prompt_tools
+                        .get(self.prompt_sel - 1)
+                        .map(|t| t.program.clone())
+                        .unwrap_or_default()
+                };
+                self.persist_prompt();
+                self.overlay = Overlay::None;
+                self.hint = if self.prompt_tool.is_empty() {
+                    "Shell prompt: off".to_owned()
+                } else {
+                    format!("Shell prompt: {} (applies to new tabs)", self.prompt_tool)
+                };
+            }
+            _ => {}
+        }
+    }
+
+    /// Best-effort: persist the opt-in prompt tool to the config.
+    fn persist_prompt(&self) {
+        if let Ok(path) = veltor_storage::Config::default_path() {
+            let mut config = veltor_storage::Config::load(&path).unwrap_or_default();
+            config.prompt.tool = self.prompt_tool.clone();
+            let _ = config.save(&path);
+        }
+    }
+
+    fn draw_prompt(&self, frame: &mut Frame, area: Rect) {
+        let styles = self.theme.styles();
+        let width = 52u16.min(area.width);
+        let height = (self.prompt_tools.len() as u16 + 4).clamp(5, area.height);
+        let rect = veltor_ui::centered_rect(area, width, height);
+        let inner = veltor_ui::render_overlay(
+            frame,
+            rect,
+            self.theme,
+            "Shell prompt (opt-in)",
+            "↑↓ select · Enter apply · Esc close",
+        );
+
+        if self.prompt_tools.is_empty() {
+            veltor_ui::render_empty_state(
+                frame,
+                inner,
+                self.theme,
+                "no prompt tool found — install starship or oh-my-posh",
+            );
+            return;
+        }
+
+        let mut items: Vec<ListItem> = vec![ListItem::new(" Off (default shell prompt) ")];
+        items.extend(
+            self.prompt_tools
+                .iter()
+                .map(|t| ListItem::new(format!(" {} ", t.name))),
+        );
+        let list = List::new(items)
+            .style(styles.palette_item)
+            .highlight_style(styles.palette_selected.add_modifier(Modifier::BOLD));
+        let mut state = ListState::default();
+        state.select(Some(self.prompt_sel.min(self.prompt_tools.len())));
+        frame.render_stateful_widget(list, inner, &mut state);
+        self.click_body.set(Some(inner));
+    }
+
     /// Open the theme picker, which previews a theme live as the selection
     /// moves and persists it on Enter (or reverts on Esc).
     fn open_theme_picker(&mut self) {
@@ -3187,6 +3311,7 @@ impl App {
             cols,
             program: Some(profile.program.clone()),
             label,
+            env: prompt_env(&self.prompt_tool),
             ..SessionConfig::default()
         }) {
             Ok(session) => {
@@ -4085,6 +4210,17 @@ fn discover_repo_root() -> Option<PathBuf> {
 
 /// The commands offered by the palette. Each `id` is handled in
 /// [`App::run_command`].
+/// The extra environment for a VELTOR-launched session given the opt-in prompt
+/// tool (empty = off). Sets `VELTOR_PROMPT` so a shell rc snippet (see the user
+/// guide) can initialize the themed prompt only in VELTOR's sessions.
+fn prompt_env(tool: &str) -> Vec<(String, String)> {
+    if tool.is_empty() {
+        Vec::new()
+    } else {
+        vec![("VELTOR_PROMPT".to_owned(), tool.to_owned())]
+    }
+}
+
 fn palette_items(keymap: &veltor_ui::input::Keymap) -> Vec<PaletteItem> {
     // The shortcut text for an action, resolved from the live keymap (so a
     // rebind updates the palette) and prefixed with the command-mode key.
@@ -4150,6 +4286,8 @@ fn palette_items(keymap: &veltor_ui::input::Keymap) -> Vec<PaletteItem> {
             .with_shortcut(sc(Action::FocusMcp)),
         PaletteItem::new("new-tab-profile", "New tab (choose shell…)")
             .with_description("New tab with a chosen shell"),
+        PaletteItem::with_keywords("shell-prompt", "Shell prompt…", "starship oh-my-posh theme")
+            .with_description("Opt into a themed prompt for VELTOR sessions"),
         PaletteItem::new("focus-agents", "Focus Agents")
             .with_description("AI agents and approval queue")
             .with_shortcut(sc(Action::FocusAgents)),

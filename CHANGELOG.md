@@ -7,6 +7,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Optional themed shell-prompt integration in the TUI (issue #82): the "Shell
+  prompt…" palette command detects installed prompt tools (starship,
+  oh-my-posh) and lets you opt one in (or "Off"); the choice is persisted and
+  sets `VELTOR_PROMPT` on the sessions VELTOR launches, so a documented one-time
+  rc snippet can activate the prompt only there. VELTOR never installs a tool
+  nor edits the user's shell config. Added `PromptTool`/`detect_prompt_tools`
+  and a `SessionConfig.env` field to `veltor-terminal`, and a `[prompt]` config
+  section to `veltor-storage`. Documented install and the per-shell snippet.
 - Mouse support in the TUI (issue #81): mouse capture is enabled, so clicking a
   tab focuses it, middle-clicking closes it and clicking the `+` opens the
   shell picker; clicking a row in the command palette runs it and clicking a row

@@ -33,7 +33,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::layout::{Constraint, Layout, Position, Rect};
+use ratatui::layout::{Alignment, Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
@@ -491,6 +491,34 @@ fn context_cmd(rest: &[String]) -> ExitCode {
     }
 }
 
+/// Shorten a path for the status bar: replace the home directory with `~`.
+fn shorten_path(p: &std::path::Path) -> String {
+    let full = p.display().to_string();
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    if let Some(home) = home {
+        let home = home.to_string_lossy();
+        if !home.is_empty() {
+            if let Some(rest) = full.strip_prefix(home.as_ref()) {
+                return format!("~{rest}");
+            }
+        }
+    }
+    full
+}
+
+/// Read the git branch and dirty state for a directory. Best-effort: not a repo
+/// (or any error) yields `(None, false)`.
+fn read_git_context(cwd: &std::path::Path) -> (Option<String>, bool) {
+    match veltor_git::Repo::discover(cwd).and_then(|r| r.status()) {
+        Ok(st) => {
+            let dirty =
+                !st.staged.is_empty() || !st.modified.is_empty() || !st.untracked.is_empty();
+            (st.branch, dirty)
+        }
+        Err(_) => (None, false),
+    }
+}
+
 /// Read declared MCP servers from the user config, converting each to a runtime
 /// [`veltor_mcp::ServerConfig`]. Best-effort: a missing or unreadable config
 /// yields none. An unknown or empty source is treated as the most restrictive
@@ -869,6 +897,12 @@ struct App {
     mcp_server_sel: usize,
     mcp_tool_sel: usize,
     mcp_pane: McpPane,
+    /// Status-bar context: VELTOR's working directory (shortened) and the git
+    /// branch/dirty state of that directory, refreshed on a timer.
+    ctx_cwd: String,
+    ctx_branch: Option<String>,
+    ctx_dirty: bool,
+    ctx_last_refresh: std::time::Instant,
     /// Configured external Git tool (empty = auto-detect), from the TOML config.
     git_tool_pref: String,
     /// A pending request to suspend the TUI and run a process (name + command).
@@ -901,6 +935,12 @@ impl App {
             .map(|c| c.git.external_tool)
             .unwrap_or_default();
         let mcp_servers = load_mcp_servers();
+        let cwd = std::env::current_dir().ok();
+        let ctx_cwd = cwd.as_deref().map(shorten_path).unwrap_or_default();
+        let (ctx_branch, ctx_dirty) = cwd
+            .as_deref()
+            .map(read_git_context)
+            .unwrap_or((None, false));
 
         let mut sessions = SessionManager::new();
         sessions.open(PtySession::spawn_with(SessionConfig {
@@ -937,6 +977,10 @@ impl App {
             mcp_server_sel: 0,
             mcp_tool_sel: 0,
             mcp_pane: McpPane::Servers,
+            ctx_cwd,
+            ctx_branch,
+            ctx_dirty,
+            ctx_last_refresh: std::time::Instant::now(),
             git_tool_pref,
             pending_launch: None,
             session_location: SessionLocation::Local,
@@ -967,6 +1011,8 @@ impl App {
             self.poll_monitor_refresh();
             // Keep the task table in step with the live terminal sessions.
             self.sync_session_tasks();
+            // Refresh the status-bar git context on its timer.
+            self.poll_context_refresh();
 
             terminal.draw(|frame| self.draw(frame))?;
 
@@ -1632,8 +1678,30 @@ impl App {
             veltor_ui::render_screen(frame, term_area, session.screen());
         }
 
+        // Bottom bar: mode + hint on the left, and the cwd/git context on the
+        // right (mirrors the local/remote indicator in the top bar).
         let hint = self.status_hint();
-        veltor_ui::render_status_bar(frame, status_area, self.router.mode(), self.theme, &hint);
+        let ctx = self.context_segment();
+        if ctx.is_empty() {
+            veltor_ui::render_status_bar(frame, status_area, self.router.mode(), self.theme, &hint);
+        } else {
+            let ctx_w = (ctx.chars().count() as u16).min(status_area.width.saturating_sub(12));
+            let [bar_area, ctx_area] =
+                Layout::horizontal([Constraint::Min(0), Constraint::Length(ctx_w)])
+                    .areas(status_area);
+            veltor_ui::render_status_bar(frame, bar_area, self.router.mode(), self.theme, &hint);
+            let cstyle = if self.ctx_dirty {
+                styles.warning
+            } else {
+                styles.status_bar
+            };
+            frame.render_widget(
+                Paragraph::new(ctx)
+                    .style(cstyle)
+                    .alignment(Alignment::Right),
+                ctx_area,
+            );
+        }
 
         match self.overlay {
             Overlay::Palette => {
@@ -2710,6 +2778,39 @@ impl App {
             )
             .style(styles.palette_item);
         frame.render_widget(log_list, rows[1]);
+    }
+
+    /// Refresh the status-bar git context on a timer (the shell may have
+    /// committed or switched branch). The cwd itself does not change within the
+    /// VELTOR process, so only the git state is re-read.
+    fn poll_context_refresh(&mut self) {
+        if self.ctx_last_refresh.elapsed() < Duration::from_secs(3) {
+            return;
+        }
+        self.ctx_last_refresh = std::time::Instant::now();
+        if let Ok(cwd) = std::env::current_dir() {
+            let (branch, dirty) = read_git_context(&cwd);
+            self.ctx_branch = branch;
+            self.ctx_dirty = dirty;
+        }
+    }
+
+    /// The right-hand status-bar segment: working directory and, inside a repo,
+    /// the git branch with a `*` when the tree is dirty.
+    fn context_segment(&self) -> String {
+        let mut parts = Vec::new();
+        if !self.ctx_cwd.is_empty() {
+            parts.push(self.ctx_cwd.clone());
+        }
+        if let Some(branch) = &self.ctx_branch {
+            let dirty = if self.ctx_dirty { "*" } else { "" };
+            parts.push(format!("git:{branch}{dirty}"));
+        }
+        if parts.is_empty() {
+            String::new()
+        } else {
+            format!(" {} ", parts.join("  "))
+        }
     }
 
     /// Open the full keybinding help overlay.

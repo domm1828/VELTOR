@@ -7,6 +7,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Status-bar context in the TUI (issue #75): the bottom bar now shows the
+  working directory (home shortened to `~`) and, inside a Git repository, the
+  current branch with a `*` when the tree is dirty, refreshed on a timer. It sits
+  on the right of the bar (mirroring the local/remote indicator in the top bar)
+  and truncates gracefully on narrow terminals.
 - Keyboard-help overlay and which-key hints in the TUI (issue #76): press `F1`
   or `?` (after `Ctrl+G`) for a cheatsheet of every shortcut — the command-prefix
   section is generated from the live keymap so it never drifts, with per-panel

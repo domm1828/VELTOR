@@ -171,6 +171,7 @@ pub fn render_palette(frame: &mut Frame, area: Rect, palette: &CommandPalette, t
             };
             let marker = if i == selected { "› " } else { "  " };
             let mut spans = vec![Span::styled(marker, base)];
+            let mut used = marker.chars().count();
             for (ci, ch) in item.title.chars().enumerate() {
                 let style = if m.positions.contains(&ci) {
                     styles.palette_match
@@ -178,6 +179,26 @@ pub fn render_palette(frame: &mut Frame, area: Rect, palette: &CommandPalette, t
                     base
                 };
                 spans.push(Span::styled(ch.to_string(), style));
+                used += 1;
+            }
+            // Dimmed description after the title.
+            if !item.description.is_empty() {
+                let desc = format!("  {}", item.description);
+                used += desc.chars().count();
+                spans.push(Span::styled(desc, base.add_modifier(Modifier::DIM)));
+            }
+            // Right-aligned shortcut.
+            if !item.shortcut.is_empty() {
+                let width = inner.width as usize;
+                let sc_len = item.shortcut.chars().count();
+                let pad = width.saturating_sub(used + sc_len);
+                if pad > 0 {
+                    spans.push(Span::styled(" ".repeat(pad), base));
+                }
+                spans.push(Span::styled(
+                    item.shortcut.clone(),
+                    base.add_modifier(Modifier::BOLD),
+                ));
             }
             Line::from(spans)
         })

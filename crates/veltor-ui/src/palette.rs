@@ -16,6 +16,10 @@ pub struct PaletteItem {
     pub title: String,
     /// Extra, non-highlighted search text (synonyms, category).
     pub keywords: String,
+    /// A short, dimmed description shown after the title. Empty hides it.
+    pub description: String,
+    /// The keyboard shortcut shown right-aligned (e.g. `^G e`). Empty hides it.
+    pub shortcut: String,
 }
 
 impl PaletteItem {
@@ -25,6 +29,8 @@ impl PaletteItem {
             id: id.into(),
             title: title.into(),
             keywords: String::new(),
+            description: String::new(),
+            shortcut: String::new(),
         }
     }
 
@@ -35,10 +41,21 @@ impl PaletteItem {
         keywords: impl Into<String>,
     ) -> PaletteItem {
         PaletteItem {
-            id: id.into(),
-            title: title.into(),
             keywords: keywords.into(),
+            ..PaletteItem::new(id, title)
         }
+    }
+
+    /// Set the dimmed description (builder style).
+    pub fn with_description(mut self, description: impl Into<String>) -> PaletteItem {
+        self.description = description.into();
+        self
+    }
+
+    /// Set the right-aligned shortcut text (builder style).
+    pub fn with_shortcut(mut self, shortcut: impl Into<String>) -> PaletteItem {
+        self.shortcut = shortcut.into();
+        self
     }
 }
 
@@ -61,7 +78,12 @@ pub struct CommandPalette {
     query: String,
     matches: Vec<Match>,
     selected: usize,
+    /// Ids of recently run commands, most-recent first (capped).
+    recent: Vec<String>,
 }
+
+/// How many recent commands influence ordering.
+const RECENT_CAP: usize = 8;
 
 impl CommandPalette {
     /// Build a palette over `items`, with an empty query (everything matches).
@@ -71,9 +93,28 @@ impl CommandPalette {
             query: String::new(),
             matches: Vec::new(),
             selected: 0,
+            recent: Vec::new(),
         };
         palette.recompute();
         palette
+    }
+
+    /// Record that the command `id` was run, so it sorts earlier next time.
+    pub fn record_use(&mut self, id: &str) {
+        self.recent.retain(|r| r != id);
+        self.recent.insert(0, id.to_owned());
+        self.recent.truncate(RECENT_CAP);
+        self.recompute();
+    }
+
+    /// The recency bonus for an item id: higher for more-recently-used, 0 if
+    /// never used. Kept small so it only breaks ties and nudges the empty-query
+    /// list, never overriding a strong fuzzy match.
+    fn recency_bonus(&self, id: &str) -> i32 {
+        match self.recent.iter().position(|r| r == id) {
+            Some(pos) => (RECENT_CAP - pos) as i32 * 2,
+            None => 0,
+        }
     }
 
     /// Clear the query and selection (e.g. when reopening the palette).
@@ -142,7 +183,7 @@ impl CommandPalette {
             .filter_map(|(index, item)| {
                 score_item(&self.query, item).map(|(score, positions)| Match {
                     index,
-                    score,
+                    score: score + self.recency_bonus(&item.id),
                     positions,
                 })
             })
@@ -290,6 +331,37 @@ mod tests {
             palette.select_next();
         }
         assert_eq!(palette.selected(), palette.matches().len() - 1);
+    }
+
+    #[test]
+    fn recently_used_commands_sort_first_on_empty_query() {
+        let mut palette = sample();
+        // Baseline: original order (open-palette first).
+        assert_eq!(palette.matches()[0].index, 0);
+        // Using a later command floats it to the top for the empty query.
+        palette.record_use("focus-git");
+        assert_eq!(palette.selected_item().unwrap().id, "focus-git");
+        // Most recent wins over an earlier recent.
+        palette.record_use("quit");
+        assert_eq!(palette.selected_item().unwrap().id, "quit");
+    }
+
+    #[test]
+    fn recency_does_not_override_a_strong_match() {
+        let mut palette = sample();
+        palette.record_use("quit"); // make Quit recent
+        palette.push('o');
+        palette.push('p'); // strong prefix match on "Open Palette"
+        assert_eq!(palette.selected_item().unwrap().id, "open-palette");
+    }
+
+    #[test]
+    fn builders_set_description_and_shortcut() {
+        let item = PaletteItem::new("focus-git", "Focus Git")
+            .with_description("Open the Git panel")
+            .with_shortcut("^G g");
+        assert_eq!(item.description, "Open the Git panel");
+        assert_eq!(item.shortcut, "^G g");
     }
 
     #[test]

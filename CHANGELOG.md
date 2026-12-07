@@ -7,6 +7,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Test suite, benchmarks and fuzzing (Phase 7, issue #26): on top of the
+  existing per-crate unit tests and UI snapshot tests (insta + `TestBackend`),
+  add a storage config integration test (serialize → parse → equal, real
+  save/load, malformed-input errors not panics); `criterion` micro-benchmarks
+  for the hot parser paths (output sanitizer throughput, secret scanning, SSH
+  config and known-hosts parsing); and a `cargo-fuzz` crate with targets for
+  the three untrusted-input parsers (terminal escape sequences, `~/.ssh/config`,
+  TOML config). CI now compiles the benchmarks and runs a short fuzz smoke of
+  each target on every PR, alongside the existing three-OS test matrix.
 - Local user copy/paste (issue #57): a `Clipboard` trait in `veltor-ui` with an
   `arboard`-backed `SystemClipboard` (the OS clipboard) and a `MemoryClipboard`
   fallback, so the app depends on a trait and a missing clipboard backend

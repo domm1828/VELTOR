@@ -491,6 +491,34 @@ fn context_cmd(rest: &[String]) -> ExitCode {
     }
 }
 
+/// Read declared MCP servers from the user config, converting each to a runtime
+/// [`veltor_mcp::ServerConfig`]. Best-effort: a missing or unreadable config
+/// yields none. An unknown or empty source is treated as the most restrictive
+/// (`repository`), so it needs explicit confirmation to start.
+fn load_mcp_servers() -> Vec<veltor_mcp::ServerConfig> {
+    use veltor_mcp::{ServerConfig, ServerSource};
+
+    let config = match veltor_storage::Config::default_path()
+        .and_then(|p| veltor_storage::Config::load(&p))
+    {
+        Ok(c) => c,
+        Err(_) => return Vec::new(),
+    };
+    config
+        .mcp
+        .servers
+        .iter()
+        .map(|s| {
+            let source = match s.source.as_str() {
+                "user" => ServerSource::UserConfig,
+                "workspace" => ServerSource::Workspace,
+                _ => ServerSource::Repository,
+            };
+            ServerConfig::new(s.name.clone(), s.command.clone(), s.args.clone(), source)
+        })
+        .collect()
+}
+
 /// `veltor mcp tools <command> [args...]` — start a user-declared stdio MCP
 /// server, run the initialize handshake and list its tools (issue #22).
 /// Network/process-facing: needs a real MCP server installed.
@@ -774,6 +802,7 @@ enum Overlay {
     Monitor,
     Tasks,
     Agents,
+    Mcp,
 }
 
 /// Which pane of the agents overlay has the keyboard.
@@ -781,6 +810,13 @@ enum Overlay {
 enum AgentsPane {
     Sessions,
     Approvals,
+}
+
+/// Which pane of the MCP overlay has the keyboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum McpPane {
+    Servers,
+    Tools,
 }
 
 /// The interactive TUI: terminal sessions shown as tabs, plus VELTOR's
@@ -819,6 +855,19 @@ struct App {
     agent_sel: usize,
     approval_sel: usize,
     agents_pane: AgentsPane,
+    /// Declared MCP servers (from config) and their live state.
+    mcp_servers: Vec<veltor_mcp::ServerConfig>,
+    /// Per-server tool permissions, keyed by server name.
+    mcp_perms: std::collections::HashMap<String, veltor_mcp::ToolPermissions>,
+    /// Tools discovered for a server after a successful start (name, description).
+    mcp_tools: std::collections::HashMap<String, Vec<(String, String)>>,
+    /// The audit log of tool calls.
+    mcp_log: veltor_mcp::CallLog,
+    /// Servers the operator confirmed to start (for repository-sourced ones).
+    mcp_confirmed: std::collections::HashSet<String>,
+    mcp_server_sel: usize,
+    mcp_tool_sel: usize,
+    mcp_pane: McpPane,
     /// Configured external Git tool (empty = auto-detect), from the TOML config.
     git_tool_pref: String,
     /// A pending request to suspend the TUI and run a process (name + command).
@@ -850,6 +899,7 @@ impl App {
             .and_then(|p| veltor_storage::Config::load(&p))
             .map(|c| c.git.external_tool)
             .unwrap_or_default();
+        let mcp_servers = load_mcp_servers();
 
         let mut sessions = SessionManager::new();
         sessions.open(PtySession::spawn_with(SessionConfig {
@@ -878,6 +928,14 @@ impl App {
             agent_sel: 0,
             approval_sel: 0,
             agents_pane: AgentsPane::Approvals,
+            mcp_servers,
+            mcp_perms: std::collections::HashMap::new(),
+            mcp_tools: std::collections::HashMap::new(),
+            mcp_log: veltor_mcp::CallLog::new(),
+            mcp_confirmed: std::collections::HashSet::new(),
+            mcp_server_sel: 0,
+            mcp_tool_sel: 0,
+            mcp_pane: McpPane::Servers,
             git_tool_pref,
             pending_launch: None,
             session_location: SessionLocation::Local,
@@ -1085,6 +1143,10 @@ impl App {
                 self.on_agents_key(key);
                 return Ok(());
             }
+            Overlay::Mcp => {
+                self.on_mcp_key(key);
+                return Ok(());
+            }
             Overlay::None => {}
         }
         match self.router.handle(&key) {
@@ -1166,6 +1228,7 @@ impl App {
             Action::FocusAgents => self.open_agents(),
             Action::FocusMonitor => self.open_monitor(),
             Action::FocusTasks => self.open_tasks(),
+            Action::FocusMcp => self.open_mcp(),
         }
         Ok(())
     }
@@ -1200,6 +1263,7 @@ impl App {
             "focus-terminal" => self.focus("Terminal"),
             "focus-monitor" => self.open_monitor(),
             "focus-tasks" => self.open_tasks(),
+            "focus-mcp" => self.open_mcp(),
             "focus-agents" => self.open_agents(),
             "agent-claude-code" => self.launch_agent(veltor_ai::AgentAdapter::claude_code()),
             "agent-codex" => self.launch_agent(veltor_ai::AgentAdapter::codex()),
@@ -1571,6 +1635,7 @@ impl App {
             Overlay::Monitor => self.draw_monitor(frame, area),
             Overlay::Tasks => self.draw_tasks(frame, area),
             Overlay::Agents => self.draw_agents(frame, area),
+            Overlay::Mcp => self.draw_mcp(frame, area),
             // Drawn full-screen above (early return); unreachable here.
             Overlay::Editor => {}
             Overlay::None => {}
@@ -2309,6 +2374,325 @@ impl App {
             appr_state.select(Some(self.approval_sel.min(max)));
         }
         frame.render_stateful_widget(appr_list, rows[1], &mut appr_state);
+    }
+
+    /// Open the MCP overlay.
+    fn open_mcp(&mut self) {
+        self.overlay = Overlay::Mcp;
+        self.mcp_server_sel = 0;
+        self.mcp_tool_sel = 0;
+        self.mcp_pane = McpPane::Servers;
+        self.hint = "Tab switch · ↑↓ select · s start · y confirm repo · 1/2/3 allow/ask/deny · Enter call · Esc close".to_owned();
+    }
+
+    fn on_mcp_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc => {
+                self.overlay = Overlay::None;
+                self.hint = self.tr.t("hint.default").to_owned();
+            }
+            KeyCode::Tab => {
+                self.mcp_pane = match self.mcp_pane {
+                    McpPane::Servers => McpPane::Tools,
+                    McpPane::Tools => McpPane::Servers,
+                };
+            }
+            KeyCode::Up => match self.mcp_pane {
+                McpPane::Servers => self.mcp_server_sel = self.mcp_server_sel.saturating_sub(1),
+                McpPane::Tools => self.mcp_tool_sel = self.mcp_tool_sel.saturating_sub(1),
+            },
+            KeyCode::Down => match self.mcp_pane {
+                McpPane::Servers => {
+                    let len = self.mcp_servers.len();
+                    if len > 0 {
+                        self.mcp_server_sel = (self.mcp_server_sel + 1).min(len - 1);
+                    }
+                }
+                McpPane::Tools => {
+                    let len = self.selected_server_tool_count();
+                    if len > 0 {
+                        self.mcp_tool_sel = (self.mcp_tool_sel + 1).min(len - 1);
+                    }
+                }
+            },
+            KeyCode::Char('s') => self.start_selected_mcp_server(),
+            KeyCode::Char('y') => self.confirm_selected_mcp_server(),
+            KeyCode::Char('1') => self.set_selected_tool_perm(veltor_mcp::ToolPermission::Allow),
+            KeyCode::Char('2') => self.set_selected_tool_perm(veltor_mcp::ToolPermission::Ask),
+            KeyCode::Char('3') => self.set_selected_tool_perm(veltor_mcp::ToolPermission::Deny),
+            KeyCode::Enter if self.mcp_pane == McpPane::Tools => self.call_selected_tool(),
+            _ => {}
+        }
+    }
+
+    fn selected_server_tool_count(&self) -> usize {
+        self.mcp_servers
+            .get(self.mcp_server_sel)
+            .and_then(|c| self.mcp_tools.get(&c.name))
+            .map(|t| t.len())
+            .unwrap_or(0)
+    }
+
+    /// Confirm a repository-sourced server so it may start.
+    fn confirm_selected_mcp_server(&mut self) {
+        let Some(name) = self
+            .mcp_servers
+            .get(self.mcp_server_sel)
+            .and_then(|c| c.source.requires_confirmation().then(|| c.name.clone()))
+        else {
+            return;
+        };
+        self.mcp_confirmed.insert(name);
+        self.hint = "repository server confirmed — press s to start".to_owned();
+    }
+
+    /// Start the selected server (respecting the trust rule), handshake and list
+    /// its tools. Live/process-facing: needs a real MCP server installed.
+    fn start_selected_mcp_server(&mut self) {
+        let Some(cfg) = self.mcp_servers.get(self.mcp_server_sel).cloned() else {
+            return;
+        };
+        let confirmed = self.mcp_confirmed.contains(&cfg.name);
+        if cfg.can_start(confirmed).is_err() {
+            self.hint = format!("'{}' is from a repository — press y to confirm", cfg.name);
+            return;
+        }
+        let result: veltor_mcp::McpResult<Vec<(String, String)>> = (|| {
+            let rt = tokio::runtime::Runtime::new().map_err(veltor_mcp::McpError::Io)?;
+            rt.block_on(async {
+                let mut client = veltor_mcp::McpClient::start(&cfg, confirmed)?;
+                client.initialize().await?;
+                let tools = client.list_tools().await?;
+                let _ = client.stop().await;
+                Ok(tools.into_iter().map(|t| (t.name, t.description)).collect())
+            })
+        })();
+        match result {
+            Ok(tools) => {
+                let n = tools.len();
+                self.mcp_tools.insert(cfg.name.clone(), tools);
+                self.mcp_perms.entry(cfg.name.clone()).or_default();
+                self.mcp_tool_sel = 0;
+                self.mcp_pane = McpPane::Tools;
+                self.hint = format!("'{}' started — {n} tool(s)", cfg.name);
+            }
+            Err(e) => self.hint = format!("start failed: {e}"),
+        }
+    }
+
+    /// Set the permission of the selected tool on the selected server.
+    fn set_selected_tool_perm(&mut self, perm: veltor_mcp::ToolPermission) {
+        let Some(server) = self
+            .mcp_servers
+            .get(self.mcp_server_sel)
+            .map(|c| c.name.clone())
+        else {
+            return;
+        };
+        let tool = match self
+            .mcp_tools
+            .get(&server)
+            .and_then(|t| t.get(self.mcp_tool_sel))
+        {
+            Some((t, _)) => t.clone(),
+            None => {
+                self.hint = "start the server first".to_owned();
+                return;
+            }
+        };
+        self.mcp_perms.entry(server).or_default().set(tool, perm);
+        self.hint = "permission set".to_owned();
+    }
+
+    /// Call the selected tool, enforcing its permission and recording it in the
+    /// call log. A denied tool is logged as refused without contacting the
+    /// server; an allowed one is called live (needs a real MCP server).
+    fn call_selected_tool(&mut self) {
+        let Some(cfg) = self.mcp_servers.get(self.mcp_server_sel).cloned() else {
+            return;
+        };
+        let tool = match self
+            .mcp_tools
+            .get(&cfg.name)
+            .and_then(|t| t.get(self.mcp_tool_sel))
+        {
+            Some((t, _)) => t.clone(),
+            None => {
+                self.hint = "start the server first".to_owned();
+                return;
+            }
+        };
+        let perms = self.mcp_perms.entry(cfg.name.clone()).or_default().clone();
+        let confirmed = self.mcp_confirmed.contains(&cfg.name);
+
+        if !perms.may_call(&tool, true) {
+            self.mcp_log.record(&cfg.name, &tool, false);
+            self.hint = format!("'{tool}' denied (per permission)");
+            return;
+        }
+        let log = &mut self.mcp_log;
+        let result: veltor_mcp::McpResult<()> = (|| {
+            let rt = tokio::runtime::Runtime::new().map_err(veltor_mcp::McpError::Io)?;
+            rt.block_on(async {
+                let mut client = veltor_mcp::McpClient::start(&cfg, confirmed)?;
+                client.initialize().await?;
+                let call = client
+                    .call_tool(&perms, log, &tool, serde_json::json!({}), true)
+                    .await;
+                let _ = client.stop().await;
+                call.map(|_| ())
+            })
+        })();
+        match result {
+            Ok(()) => self.hint = format!("called '{tool}'"),
+            Err(e) => self.hint = format!("call failed: {e}"),
+        }
+    }
+
+    fn draw_mcp(&self, frame: &mut Frame, area: Rect) {
+        let styles = self.theme.styles();
+        let width = (area.width * 9 / 10).clamp(60.min(area.width), area.width);
+        let height = (area.height * 9 / 10).clamp(16.min(area.height), area.height);
+        let rect = veltor_ui::centered_rect(area, width, height);
+        frame.render_widget(Clear, rect);
+
+        let outer = Block::default()
+            .borders(Borders::ALL)
+            .border_style(styles.palette_border)
+            .title(format!(
+                " MCP · {} server(s) · {} logged call(s) ",
+                self.mcp_servers.len(),
+                self.mcp_log.len()
+            ));
+        let inner = outer.inner(rect);
+        frame.render_widget(outer, rect);
+
+        let rows =
+            Layout::vertical([Constraint::Percentage(70), Constraint::Percentage(30)]).split(inner);
+        let top = Layout::horizontal([Constraint::Percentage(45), Constraint::Percentage(55)])
+            .split(rows[0]);
+
+        // Servers pane.
+        let srv_focus = self.mcp_pane == McpPane::Servers;
+        let srv_items: Vec<ListItem> = if self.mcp_servers.is_empty() {
+            vec![ListItem::new(
+                "no declared servers (add [[mcp.servers]] to config)",
+            )]
+        } else {
+            self.mcp_servers
+                .iter()
+                .map(|c| {
+                    let source = match c.source {
+                        veltor_mcp::ServerSource::UserConfig => "user",
+                        veltor_mcp::ServerSource::Workspace => "workspace",
+                        veltor_mcp::ServerSource::Repository => "repo",
+                    };
+                    let state = if self.mcp_tools.contains_key(&c.name) {
+                        "started"
+                    } else if c.source.requires_confirmation()
+                        && !self.mcp_confirmed.contains(&c.name)
+                    {
+                        "confirm!"
+                    } else {
+                        "idle"
+                    };
+                    ListItem::new(format!("{:<16} {:<10} {}", c.name, source, state))
+                })
+                .collect()
+        };
+        let srv_border = if srv_focus {
+            styles.palette_selected
+        } else {
+            styles.palette_border
+        };
+        let srv_list = List::new(srv_items)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(srv_border)
+                    .title(if srv_focus { "Servers ◂" } else { "Servers" }),
+            )
+            .style(styles.palette_item)
+            .highlight_style(styles.palette_selected.add_modifier(Modifier::BOLD));
+        let mut srv_state = ListState::default();
+        if srv_focus && !self.mcp_servers.is_empty() {
+            let max = self.mcp_servers.len().saturating_sub(1);
+            srv_state.select(Some(self.mcp_server_sel.min(max)));
+        }
+        frame.render_stateful_widget(srv_list, top[0], &mut srv_state);
+
+        // Tools pane (for the selected server).
+        let tool_focus = self.mcp_pane == McpPane::Tools;
+        let server_name = self.mcp_servers.get(self.mcp_server_sel).map(|c| &c.name);
+        let tools = server_name.and_then(|n| self.mcp_tools.get(n));
+        let perms = server_name.and_then(|n| self.mcp_perms.get(n));
+        let tool_items: Vec<ListItem> = match tools {
+            None => vec![ListItem::new(
+                "press s to start the server and list its tools",
+            )],
+            Some(ts) if ts.is_empty() => vec![ListItem::new("server exposes no tools")],
+            Some(ts) => ts
+                .iter()
+                .map(|(name, desc)| {
+                    let perm = perms.map(|p| p.permission(name)).unwrap_or_default();
+                    let perm = match perm {
+                        veltor_mcp::ToolPermission::Allow => "allow",
+                        veltor_mcp::ToolPermission::Ask => "ask",
+                        veltor_mcp::ToolPermission::Deny => "deny",
+                    };
+                    ListItem::new(format!("[{perm:<5}] {name}  {desc}"))
+                })
+                .collect(),
+        };
+        let tool_border = if tool_focus {
+            styles.palette_selected
+        } else {
+            styles.palette_border
+        };
+        let tool_list = List::new(tool_items)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(tool_border)
+                    .title(if tool_focus {
+                        "Tools ◂  (1 allow · 2 ask · 3 deny · Enter call)"
+                    } else {
+                        "Tools"
+                    }),
+            )
+            .style(styles.palette_item)
+            .highlight_style(styles.palette_selected.add_modifier(Modifier::BOLD));
+        let mut tool_state = ListState::default();
+        if tool_focus && self.selected_server_tool_count() > 0 {
+            let max = self.selected_server_tool_count().saturating_sub(1);
+            tool_state.select(Some(self.mcp_tool_sel.min(max)));
+        }
+        frame.render_stateful_widget(tool_list, top[1], &mut tool_state);
+
+        // Call log.
+        let log_items: Vec<ListItem> = if self.mcp_log.is_empty() {
+            vec![ListItem::new("no tool calls yet")]
+        } else {
+            self.mcp_log
+                .records()
+                .iter()
+                .rev()
+                .take(50)
+                .map(|r| {
+                    let mark = if r.allowed { "ok " } else { "DENY" };
+                    ListItem::new(format!("{mark}  {}/{}", r.server, r.tool))
+                })
+                .collect()
+        };
+        let log_list = List::new(log_items)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(styles.palette_border)
+                    .title("Call log"),
+            )
+            .style(styles.palette_item);
+        frame.render_widget(log_list, rows[1]);
     }
 
     /// The status-bar hint, annotated with the scrollback offset when scrolled.
@@ -3112,6 +3496,7 @@ fn palette_items() -> Vec<PaletteItem> {
         PaletteItem::new("focus-terminal", "Focus Terminal"),
         PaletteItem::new("focus-monitor", "Focus Monitor"),
         PaletteItem::new("focus-tasks", "Focus Tasks"),
+        PaletteItem::new("focus-mcp", "Focus MCP"),
         PaletteItem::new("focus-agents", "Focus Agents"),
         PaletteItem::new("agent-claude-code", "Launch agent: Claude Code"),
         PaletteItem::new("agent-codex", "Launch agent: Codex"),

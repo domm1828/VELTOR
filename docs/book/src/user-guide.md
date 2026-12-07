@@ -46,6 +46,7 @@ Press **Ctrl+G** for the command prefix, then:
 | `e` | file explorer |
 | `g` | Git panel |
 | `a` | AI agents panel + approval queue |
+| `i` | MCP servers panel |
 | `m` | system monitor panel |
 | `k` | tasks panel |
 | `c` | new tab |

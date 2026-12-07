@@ -7,6 +7,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Interactive MCP panel in the TUI (issue #66): press `Ctrl+G` then `i` (or the
+  "Focus MCP" palette command) for an overlay over the `veltor-mcp` engine with
+  the declared servers (name, trust source, state), the selected server's tools
+  with their per-tool permission, and the call log. `Tab` switches pane, `↑`/`↓`
+  select, `s` starts the selected server (a repository-sourced one needs `y` to
+  confirm first, honouring `can_start`), `1`/`2`/`3` set a tool's permission to
+  allow/ask/deny, and `Enter` calls the selected tool — a denied tool is logged
+  as refused without contacting the server. MCP servers are now declared in the
+  config file (`[[mcp.servers]]`, schema v4).
 - Interactive AI agents panel and approval queue in the TUI (issue #65): press
   `Ctrl+G` then `a` (or the "Focus Agents" palette command) for an overlay with
   two panes — the supervised agent sessions (adapter, live status, location,

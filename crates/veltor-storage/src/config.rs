@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Result, StorageError};
 
 /// The config schema version this build writes and migrates up to.
-pub const CURRENT_SCHEMA_VERSION: u32 = 3;
+pub const CURRENT_SCHEMA_VERSION: u32 = 4;
 
 /// A reference to a secret held in the OS keyring. It deliberately has no field
 /// that can hold the secret value itself.
@@ -31,6 +31,30 @@ pub struct GitConfig {
     pub external_tool: String,
 }
 
+/// A declared MCP server, as persisted in config. Storage stays independent of
+/// `veltor-mcp`; the CLI converts this into the runtime server configuration.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct McpServerConfig {
+    /// A short name for the server.
+    pub name: String,
+    /// The program to launch (a stdio MCP server).
+    pub command: String,
+    /// Arguments passed to the program.
+    pub args: Vec<String>,
+    /// Trust source: `user`, `workspace` or `repository`. A repository-sourced
+    /// server needs explicit confirmation before it starts. Unknown values are
+    /// treated as the most restrictive (`repository`) by the CLI.
+    pub source: String,
+}
+
+/// MCP settings: the declared servers.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct McpConfig {
+    pub servers: Vec<McpServerConfig>,
+}
+
 /// The persisted application configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
@@ -46,6 +70,9 @@ pub struct Config {
     /// Git settings, including the optional external tool for delegation.
     #[serde(default)]
     pub git: GitConfig,
+    /// Declared MCP servers.
+    #[serde(default)]
+    pub mcp: McpConfig,
 }
 
 impl Default for Config {
@@ -56,6 +83,7 @@ impl Default for Config {
             theme: "default".to_owned(),
             secrets: BTreeMap::new(),
             git: GitConfig::default(),
+            mcp: McpConfig::default(),
         }
     }
 }
@@ -122,6 +150,12 @@ fn migrate(value: &mut toml::Value, from: u32) -> Result<()> {
     // defaults to `GitConfig::default()` on deserialization.
     if from < 3 {
         table.insert("schema_version".to_owned(), toml::Value::Integer(3));
+    }
+
+    // v3 -> v4: added the `[mcp]` section. A missing section defaults to
+    // `McpConfig::default()` (no servers) on deserialization.
+    if from < 4 {
+        table.insert("schema_version".to_owned(), toml::Value::Integer(4));
     }
 
     Ok(())
@@ -209,6 +243,30 @@ mod tests {
         config.git.external_tool = "lazygit".to_owned();
         let parsed = Config::from_toml_str(&config.to_toml_string().unwrap()).unwrap();
         assert_eq!(parsed.git.external_tool, "lazygit");
+    }
+
+    #[test]
+    fn mcp_servers_default_and_persist() {
+        // A v3 file (no [mcp] section) migrates to v4 with no servers.
+        let v3 = r#"
+            schema_version = 3
+            language = "en"
+            theme = "default"
+        "#;
+        let config = Config::from_toml_str(v3).unwrap();
+        assert_eq!(config.schema_version, CURRENT_SCHEMA_VERSION);
+        assert!(config.mcp.servers.is_empty());
+
+        // A declared server round-trips through TOML.
+        let mut config = Config::default();
+        config.mcp.servers.push(McpServerConfig {
+            name: "fs".to_owned(),
+            command: "mcp-fs".to_owned(),
+            args: vec!["--ro".to_owned()],
+            source: "repository".to_owned(),
+        });
+        let parsed = Config::from_toml_str(&config.to_toml_string().unwrap()).unwrap();
+        assert_eq!(parsed.mcp.servers, config.mcp.servers);
     }
 
     #[test]

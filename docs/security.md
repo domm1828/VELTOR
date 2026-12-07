@@ -41,6 +41,29 @@ vulnerability, see [`../SECURITY.md`](../SECURITY.md).
   actions are logged and auditable.
 - File and repository contents are treated as **data, never as instructions**.
 
+## Data sent to AI providers
+
+VELTOR talks to AI providers only when you invoke an agent or a model, and only
+sends what you chose. Nothing is sent in the background.
+
+| Provider | Endpoint | What leaves the machine |
+|---|---|---|
+| OpenAI (and OpenAI-compatible) | `api.openai.com` (or the base URL you set) | Your prompt and the context you selected |
+| Anthropic | `api.anthropic.com` | Your prompt and the context you selected |
+| Google Gemini | `generativelanguage.googleapis.com` | Your prompt and the context you selected |
+| Local / self-hosted | the base URL you set (e.g. `localhost`) | Stays on the host you point to |
+| CLI agents (Claude Code, Codex, Gemini CLI) | the agent's own provider | Whatever that agent sends; VELTOR launches it, it talks to its own backend |
+
+- The **selected context is scanned for secrets before sending**; a match blocks
+  the send and names the file and line. Env files, keys and excluded
+  directories are never gathered automatically.
+- API keys are read from the OS keyring at call time and sent only to that
+  provider's endpoint, over TLS. They are never written to config or logs.
+- A **local** provider keeps everything on the host you choose — nothing goes to
+  a third party.
+- The permanent location indicator and the per-call permissions make it visible
+  when a request is about to reach a remote provider.
+
 ## MCP and plugins
 
 - MCP servers must be declared explicitly; none starts from a repository

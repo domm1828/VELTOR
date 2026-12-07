@@ -106,6 +106,42 @@ fn en_catalog() -> HashMap<&'static str, &'static str> {
         ("doctor.all_passed", "All checks passed."),
         ("doctor.warnings", "Completed with warnings."),
         ("doctor.failed", "Some checks failed."),
+        // CLI help (`veltor --help`).
+        ("help.usage_h", "USAGE:"),
+        ("help.usage", "    veltor [COMMAND]"),
+        ("help.commands_h", "COMMANDS:"),
+        ("help.cmd.tui", "    tui            Launch the interactive terminal (default)"),
+        ("help.cmd.doctor", "    doctor         Diagnose the environment (PTY, Git, keyring, SSH, agents)"),
+        ("help.cmd.agents", "    agents         List supported CLI agents and whether each is installed"),
+        ("help.cmd.agent_run", "    agent run <id> Launch a CLI agent (claude-code | codex | gemini) and interact"),
+        ("help.cmd.ai_providers", "    ai providers   List model API providers and whether a key is stored"),
+        ("help.cmd.ai_login", "    ai login <p>   Store a provider's API key in the OS keyring (from VELTOR_AI_KEY)"),
+        ("help.cmd.ai_ask", "    ai ask <p> <model> <prompt>  Stream a completion from a provider"),
+        ("help.cmd.context", "    context preview <files...>   Preview AI context (tokens) and scan for secrets"),
+        ("help.cmd.mcp", "    mcp tools <command> [args...]  Start a declared MCP server and list its tools"),
+        ("help.cmd.monitor", "    monitor [--sort cpu|mem] [--top N]  Show local CPU/RAM/swap/disk/net/processes"),
+        ("help.cmd.docker", "    docker         List running containers (only if Docker is installed)"),
+        ("help.options_h", "OPTIONS:"),
+        ("help.opt.help", "    -h, --help     Print this help"),
+        ("help.opt.version", "    -V, --version  Print the version"),
+        (
+            "help.tui",
+            "In the TUI, press Ctrl+G for commands: 'p' palette, 'e' file explorer,\n'g' git, 'c' new tab, 'n'/'b' next/prev tab, 'x' close tab,\nPgUp/PgDn scroll, 'q' quit. Every other key goes to the shell.",
+        ),
+        // TUI chrome.
+        ("hint.default", "Ctrl+G for commands"),
+        (
+            "hint.prefix",
+            "Ctrl+G then: p palette · e explorer · g git · c/n/b/x tabs · PgUp/PgDn scroll · q quit",
+        ),
+        (
+            "hint.command",
+            "p palette · e explorer · g git · c/n/b/x tabs · PgUp/PgDn scroll · q quit · Esc",
+        ),
+        (
+            "hint.palette",
+            "Type to filter · Enter to run · Esc to close",
+        ),
     ]
     .into_iter()
     .collect()
@@ -122,6 +158,40 @@ fn es_catalog() -> HashMap<&'static str, &'static str> {
         ("doctor.all_passed", "Todas las comprobaciones pasaron."),
         ("doctor.warnings", "Completado con advertencias."),
         ("doctor.failed", "Algunas comprobaciones fallaron."),
+        ("help.usage_h", "USO:"),
+        ("help.usage", "    veltor [COMANDO]"),
+        ("help.commands_h", "COMANDOS:"),
+        ("help.cmd.tui", "    tui            Abre la terminal interactiva (por defecto)"),
+        ("help.cmd.doctor", "    doctor         Diagnostica el entorno (PTY, Git, keyring, SSH, agentes)"),
+        ("help.cmd.agents", "    agents         Lista los agentes CLI soportados y si cada uno está instalado"),
+        ("help.cmd.agent_run", "    agent run <id> Lanza un agente CLI (claude-code | codex | gemini) e interactúa"),
+        ("help.cmd.ai_providers", "    ai providers   Lista los proveedores de API de modelos y si hay una clave guardada"),
+        ("help.cmd.ai_login", "    ai login <p>   Guarda la clave de API de un proveedor en el keyring del SO (desde VELTOR_AI_KEY)"),
+        ("help.cmd.ai_ask", "    ai ask <p> <model> <prompt>  Transmite una respuesta de un proveedor"),
+        ("help.cmd.context", "    context preview <files...>   Previsualiza el contexto de IA (tokens) y busca secretos"),
+        ("help.cmd.mcp", "    mcp tools <command> [args...]  Inicia un servidor MCP declarado y lista sus herramientas"),
+        ("help.cmd.monitor", "    monitor [--sort cpu|mem] [--top N]  Muestra CPU/RAM/swap/disco/red/procesos locales"),
+        ("help.cmd.docker", "    docker         Lista los contenedores en ejecución (solo si Docker está instalado)"),
+        ("help.options_h", "OPCIONES:"),
+        ("help.opt.help", "    -h, --help     Muestra esta ayuda"),
+        ("help.opt.version", "    -V, --version  Muestra la versión"),
+        (
+            "help.tui",
+            "En la TUI, pulsa Ctrl+G para comandos: 'p' paleta, 'e' explorador de archivos,\n'g' git, 'c' pestaña nueva, 'n'/'b' pestaña siguiente/anterior, 'x' cerrar pestaña,\nRePág/AvPág desplazar, 'q' salir. Cualquier otra tecla va al shell.",
+        ),
+        ("hint.default", "Ctrl+G para comandos"),
+        (
+            "hint.prefix",
+            "Ctrl+G luego: p paleta · e explorador · g git · c/n/b/x pestañas · RePág/AvPág desplazar · q salir",
+        ),
+        (
+            "hint.command",
+            "p paleta · e explorador · g git · c/n/b/x pestañas · RePág/AvPág desplazar · q salir · Esc",
+        ),
+        (
+            "hint.palette",
+            "Escribe para filtrar · Enter para ejecutar · Esc para cerrar",
+        ),
     ]
     .into_iter()
     .collect()
@@ -150,6 +220,30 @@ mod tests {
             es.t("doctor.all_passed"),
             "Todas las comprobaciones pasaron."
         );
+    }
+
+    #[test]
+    fn ui_keys_are_actually_translated_to_spanish() {
+        let en = I18n::new(Lang::En);
+        let es = I18n::new(Lang::Es);
+        // Every user-facing UI key must have a distinct Spanish value (not an
+        // English fallback), so the interface is translated, not half-English.
+        for key in [
+            "help.usage_h",
+            "help.commands_h",
+            "help.options_h",
+            "help.cmd.tui",
+            "help.cmd.docker",
+            "help.opt.help",
+            "help.tui",
+            "hint.default",
+            "hint.prefix",
+            "hint.command",
+            "hint.palette",
+        ] {
+            assert_ne!(es.t(key), en.t(key), "{key} is not translated to Spanish");
+        }
+        assert_eq!(es.t("help.usage_h"), "USO:");
     }
 
     #[test]

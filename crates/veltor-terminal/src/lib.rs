@@ -49,6 +49,9 @@ pub struct SessionConfig {
     pub osc_policy: OscPolicy,
     /// A short label for the tab/UI.
     pub label: String,
+    /// Extra environment variables to set for the child (e.g. an opt-in prompt
+    /// marker). Applied on top of the inherited environment.
+    pub env: Vec<(String, String)>,
 }
 
 impl Default for SessionConfig {
@@ -61,6 +64,7 @@ impl Default for SessionConfig {
             cwd: None,
             osc_policy: OscPolicy::default(),
             label: "shell".to_owned(),
+            env: Vec::new(),
         }
     }
 }
@@ -118,6 +122,9 @@ impl PtySession {
         let mut cmd = CommandBuilder::new(&program);
         if let Some(cwd) = &config.cwd {
             cmd.cwd(cwd);
+        }
+        for (key, value) in &config.env {
+            cmd.env(key, value);
         }
         let child = pair
             .slave
@@ -467,6 +474,37 @@ fn dedup_profiles(profiles: Vec<ShellProfile>) -> Vec<ShellProfile> {
         .collect()
 }
 
+/// A themed shell-prompt generator VELTOR can offer to enable (opt-in). VELTOR
+/// never installs it nor edits the user's shell config; it only marks the
+/// sessions it launches (see the user guide for the one-line opt-in snippet).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptTool {
+    /// Display name, e.g. `starship`.
+    pub name: String,
+    /// The program checked on `PATH`.
+    pub program: String,
+}
+
+/// Detect themed prompt tools available on `PATH`, through `on_path` (pure core,
+/// unit-tested).
+pub fn detect_prompt_tools_with(on_path: impl Fn(&str) -> bool) -> Vec<PromptTool> {
+    let mut v = Vec::new();
+    for (name, program) in [("starship", "starship"), ("oh-my-posh", "oh-my-posh")] {
+        if on_path(program) {
+            v.push(PromptTool {
+                name: name.to_owned(),
+                program: program.to_owned(),
+            });
+        }
+    }
+    v
+}
+
+/// Detect themed prompt tools installed on this machine.
+pub fn detect_prompt_tools() -> Vec<PromptTool> {
+    detect_prompt_tools_with(program_on_path)
+}
+
 /// Probe that a pseudo-terminal can be allocated on this platform (ConPTY on
 /// Windows, a Unix PTY elsewhere), for `veltor doctor`. Opens and immediately
 /// closes a PTY pair; no shell is spawned.
@@ -511,6 +549,18 @@ mod tests {
         // With extra shells on PATH, they appear.
         let all = detect_profiles_with(|_| true);
         assert!(all.len() >= none.len());
+    }
+
+    #[test]
+    fn prompt_tools_detected_only_when_on_path() {
+        assert!(detect_prompt_tools_with(|_| false).is_empty());
+        let all = detect_prompt_tools_with(|_| true);
+        assert!(all.iter().any(|t| t.program == "starship"));
+        assert!(all.iter().any(|t| t.program == "oh-my-posh"));
+        // Only one tool present.
+        let one = detect_prompt_tools_with(|p| p == "starship");
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].program, "starship");
     }
 
     #[test]

@@ -360,6 +360,113 @@ pub fn detect_shell() -> String {
     }
 }
 
+/// A selectable shell profile for a new tab: a display name and the program to
+/// launch for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellProfile {
+    pub name: String,
+    pub program: String,
+}
+
+impl ShellProfile {
+    fn new(name: impl Into<String>, program: impl Into<String>) -> ShellProfile {
+        ShellProfile {
+            name: name.into(),
+            program: program.into(),
+        }
+    }
+}
+
+/// Whether `program` is launchable: an absolute/relative path that exists, or a
+/// bare name found on `PATH` (honouring `PATHEXT` on Windows).
+pub fn program_on_path(program: &str) -> bool {
+    let p = std::path::Path::new(program);
+    if p.is_absolute() || program.contains('/') || program.contains('\\') {
+        return p.is_file();
+    }
+    let Some(paths) = std::env::var_os("PATH") else {
+        return false;
+    };
+    let exts: Vec<String> = if cfg!(windows) {
+        std::env::var("PATHEXT")
+            .unwrap_or_else(|_| ".EXE;.CMD;.BAT;.COM".to_string())
+            .split(';')
+            .map(|s| s.to_string())
+            .collect()
+    } else {
+        vec![String::new()]
+    };
+    for dir in std::env::split_paths(&paths) {
+        if dir.join(program).is_file() {
+            return true;
+        }
+        if cfg!(windows) {
+            for ext in &exts {
+                if dir.join(format!("{program}{ext}")).is_file() {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Detect the available shell profiles for new tabs. Pure core: PATH-based
+/// detection goes through `on_path` so it can be unit-tested. The real
+/// [`detect_profiles`] adds filesystem probes (e.g. Git Bash) on top.
+pub fn detect_profiles_with(on_path: impl Fn(&str) -> bool) -> Vec<ShellProfile> {
+    let mut v = Vec::new();
+    if cfg!(windows) {
+        if on_path("pwsh.exe") {
+            v.push(ShellProfile::new("PowerShell", "pwsh.exe"));
+        }
+        v.push(ShellProfile::new("Windows PowerShell", "powershell.exe"));
+        v.push(ShellProfile::new(
+            "Command Prompt",
+            std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".to_string()),
+        ));
+        if on_path("wsl.exe") {
+            v.push(ShellProfile::new("WSL", "wsl.exe"));
+        }
+    } else {
+        let login = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
+        v.push(ShellProfile::new("Default shell", login));
+        for (name, prog) in [("bash", "bash"), ("zsh", "zsh"), ("fish", "fish")] {
+            if on_path(prog) {
+                v.push(ShellProfile::new(name, prog));
+            }
+        }
+    }
+    dedup_profiles(v)
+}
+
+/// Detect the available shell profiles for new tabs, including filesystem
+/// probes that cannot be unit-tested (not exercised in CI).
+pub fn detect_profiles() -> Vec<ShellProfile> {
+    let mut v = detect_profiles_with(program_on_path);
+    if cfg!(windows) {
+        for cand in [
+            "C:\\Program Files\\Git\\bin\\bash.exe",
+            "C:\\Program Files (x86)\\Git\\bin\\bash.exe",
+        ] {
+            if std::path::Path::new(cand).is_file() {
+                v.push(ShellProfile::new("Git Bash", cand));
+                break;
+            }
+        }
+    }
+    dedup_profiles(v)
+}
+
+/// Drop profiles that launch the same program, keeping the first.
+fn dedup_profiles(profiles: Vec<ShellProfile>) -> Vec<ShellProfile> {
+    let mut seen = std::collections::HashSet::new();
+    profiles
+        .into_iter()
+        .filter(|p| seen.insert(p.program.to_ascii_lowercase()))
+        .collect()
+}
+
 /// Probe that a pseudo-terminal can be allocated on this platform (ConPTY on
 /// Windows, a Unix PTY elsewhere), for `veltor doctor`. Opens and immediately
 /// closes a PTY pair; no shell is spawned.
@@ -387,6 +494,23 @@ mod tests {
     #[test]
     fn crate_name_is_set() {
         assert_eq!(CRATE_NAME, "veltor-terminal");
+    }
+
+    #[test]
+    fn profiles_are_detected_and_deduped() {
+        // Nothing extra on PATH: still yields at least the always-present
+        // shells for the platform, with no duplicate programs.
+        let none = detect_profiles_with(|_| false);
+        assert!(!none.is_empty());
+        let mut programs: Vec<String> = none.iter().map(|p| p.program.to_lowercase()).collect();
+        let before = programs.len();
+        programs.sort();
+        programs.dedup();
+        assert_eq!(programs.len(), before, "profiles must not repeat a program");
+
+        // With extra shells on PATH, they appear.
+        let all = detect_profiles_with(|_| true);
+        assert!(all.len() >= none.len());
     }
 
     #[test]

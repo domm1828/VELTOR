@@ -49,7 +49,8 @@ Press **Ctrl+G** for the command prefix, then:
 | `i` | MCP servers panel |
 | `m` | system monitor panel |
 | `k` | tasks panel |
-| `c` | new tab |
+| `c` | new tab (default shell) |
+| `p` → "New tab (choose shell…)" | new tab with a chosen shell profile |
 | `n` / `b` | next / previous tab |
 | `x` | close tab |
 | `q` | quit |

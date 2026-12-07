@@ -63,6 +63,8 @@ pub fn render_tabs(frame: &mut Frame, area: Rect, labels: &[&str], active: usize
         };
         spans.push(Span::styled(format!(" {}:{} ", i + 1, label), style));
     }
+    // A visible affordance for opening another tab.
+    spans.push(Span::styled(" + ", styles.palette_item));
     frame.render_widget(
         Paragraph::new(Line::from(spans)).style(styles.status_bar),
         area,

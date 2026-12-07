@@ -832,6 +832,7 @@ enum Overlay {
     Agents,
     Mcp,
     Help,
+    Profiles,
 }
 
 /// Which pane of the agents overlay has the keyboard.
@@ -903,6 +904,9 @@ struct App {
     ctx_branch: Option<String>,
     ctx_dirty: bool,
     ctx_last_refresh: std::time::Instant,
+    /// Detected shell profiles and selection, for the new-tab profile picker.
+    profiles: Vec<veltor_terminal::ShellProfile>,
+    profile_sel: usize,
     /// Configured external Git tool (empty = auto-detect), from the TOML config.
     git_tool_pref: String,
     /// A pending request to suspend the TUI and run a process (name + command).
@@ -981,6 +985,8 @@ impl App {
             ctx_branch,
             ctx_dirty,
             ctx_last_refresh: std::time::Instant::now(),
+            profiles: Vec::new(),
+            profile_sel: 0,
             git_tool_pref,
             pending_launch: None,
             session_location: SessionLocation::Local,
@@ -1200,6 +1206,10 @@ impl App {
                 self.hint = self.tr.t("hint.default").to_owned();
                 return Ok(());
             }
+            Overlay::Profiles => {
+                self.on_profiles_key(key);
+                return Ok(());
+            }
             Overlay::None => {}
         }
         // F1 opens help from the terminal without the prefix.
@@ -1320,6 +1330,7 @@ impl App {
             "focus-monitor" => self.open_monitor(),
             "focus-tasks" => self.open_tasks(),
             "focus-mcp" => self.open_mcp(),
+            "new-tab-profile" => self.open_profiles(),
             "focus-agents" => self.open_agents(),
             "agent-claude-code" => self.launch_agent(veltor_ai::AgentAdapter::claude_code()),
             "agent-codex" => self.launch_agent(veltor_ai::AgentAdapter::codex()),
@@ -1715,6 +1726,7 @@ impl App {
             Overlay::Agents => self.draw_agents(frame, area),
             Overlay::Mcp => self.draw_mcp(frame, area),
             Overlay::Help => self.draw_help(frame, area),
+            Overlay::Profiles => self.draw_profiles(frame, area),
             // Drawn full-screen above (early return); unreachable here.
             Overlay::Editor => {}
             Overlay::None => {}
@@ -2813,6 +2825,89 @@ impl App {
         }
     }
 
+    /// Open the new-tab shell-profile picker.
+    fn open_profiles(&mut self) {
+        self.profiles = veltor_terminal::detect_profiles();
+        self.profile_sel = 0;
+        self.overlay = Overlay::Profiles;
+        self.hint = "↑↓ select · Enter open tab · Esc close".to_owned();
+    }
+
+    fn on_profiles_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc => {
+                self.overlay = Overlay::None;
+                self.hint = self.tr.t("hint.default").to_owned();
+            }
+            KeyCode::Up => self.profile_sel = self.profile_sel.saturating_sub(1),
+            KeyCode::Down => {
+                let len = self.profiles.len();
+                if len > 0 {
+                    self.profile_sel = (self.profile_sel + 1).min(len - 1);
+                }
+            }
+            KeyCode::Enter => {
+                if let Some(profile) = self.profiles.get(self.profile_sel).cloned() {
+                    self.overlay = Overlay::None;
+                    self.open_profile(&profile);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Open a new terminal tab running the given shell profile.
+    fn open_profile(&mut self, profile: &veltor_terminal::ShellProfile) {
+        let (cols, rows) = self.size;
+        let label = format!("{} {}", profile.name, self.next_tab);
+        self.next_tab += 1;
+        match PtySession::spawn_with(SessionConfig {
+            rows,
+            cols,
+            program: Some(profile.program.clone()),
+            label,
+            ..SessionConfig::default()
+        }) {
+            Ok(session) => {
+                self.sessions.open(session);
+                self.hint = self.tr.t("hint.default").to_owned();
+            }
+            Err(err) => self.hint = format!("could not start {}: {err}", profile.name),
+        }
+    }
+
+    fn draw_profiles(&self, frame: &mut Frame, area: Rect) {
+        let styles = self.theme.styles();
+        let width = 42u16.min(area.width);
+        let height = (self.profiles.len() as u16 + 2).clamp(3, area.height);
+        let rect = veltor_ui::centered_rect(area, width, height);
+        frame.render_widget(Clear, rect);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(styles.palette_border)
+            .title(" New tab — choose shell ");
+        let inner = block.inner(rect);
+        frame.render_widget(block, rect);
+
+        let items: Vec<ListItem> = if self.profiles.is_empty() {
+            vec![ListItem::new("no shells detected")]
+        } else {
+            self.profiles
+                .iter()
+                .map(|p| ListItem::new(format!(" {} ", p.name)))
+                .collect()
+        };
+        let list = List::new(items)
+            .style(styles.palette_item)
+            .highlight_style(styles.palette_selected.add_modifier(Modifier::BOLD));
+        let mut state = ListState::default();
+        if !self.profiles.is_empty() {
+            let max = self.profiles.len().saturating_sub(1);
+            state.select(Some(self.profile_sel.min(max)));
+        }
+        frame.render_stateful_widget(list, inner, &mut state);
+    }
+
     /// Open the full keybinding help overlay.
     fn open_help(&mut self) {
         self.overlay = Overlay::Help;
@@ -3704,6 +3799,7 @@ fn palette_items() -> Vec<PaletteItem> {
         PaletteItem::new("focus-monitor", "Focus Monitor"),
         PaletteItem::new("focus-tasks", "Focus Tasks"),
         PaletteItem::new("focus-mcp", "Focus MCP"),
+        PaletteItem::new("new-tab-profile", "New tab (choose shell…)"),
         PaletteItem::new("focus-agents", "Focus Agents"),
         PaletteItem::new("agent-claude-code", "Launch agent: Claude Code"),
         PaletteItem::new("agent-codex", "Launch agent: Codex"),

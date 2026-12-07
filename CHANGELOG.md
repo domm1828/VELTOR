@@ -7,6 +7,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Mouse support in the TUI (issue #81): mouse capture is enabled, so clicking a
+  tab focuses it, middle-clicking closes it and clicking the `+` opens the
+  shell picker; clicking a row in the command palette runs it and clicking a row
+  in an overlay list (explorer, git, tasks, theme and shell pickers) selects it;
+  the wheel scrolls the terminal scrollback when no overlay is open and the
+  selection in long overlay lists otherwise. Capture is released around external
+  processes. Documented the passthrough trade-off (Shift to bypass for native
+  selection). `render_palette` now returns its rows rect for hit-testing.
 - Richer command palette in the TUI (issue #80): each command now shows a
   dimmed description and, when it has a keymap binding, its shortcut
   right-aligned (resolved live from the keymap, so a rebind updates it). The

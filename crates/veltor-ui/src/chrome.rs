@@ -125,7 +125,14 @@ pub fn render_tabs(frame: &mut Frame, area: Rect, labels: &[&str], active: usize
 
 /// Draw the command palette overlay inside `area`, clearing what is behind it.
 /// `area` should already be the (centered) rectangle the palette occupies.
-pub fn render_palette(frame: &mut Frame, area: Rect, palette: &CommandPalette, theme: Theme) {
+/// Returns the rows area where the matches are drawn (item `i` of the visible
+/// window at row `area.y + i`), so a caller can map a mouse click to a match.
+pub fn render_palette(
+    frame: &mut Frame,
+    area: Rect,
+    palette: &CommandPalette,
+    theme: Theme,
+) -> Rect {
     let styles = theme.styles();
     frame.render_widget(Clear, area);
 
@@ -137,8 +144,9 @@ pub fn render_palette(frame: &mut Frame, area: Rect, palette: &CommandPalette, t
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
+    let empty = Rect { height: 0, ..inner };
     if inner.height == 0 {
-        return;
+        return empty;
     }
 
     // First inner row: the query prompt.
@@ -151,7 +159,7 @@ pub fn render_palette(frame: &mut Frame, area: Rect, palette: &CommandPalette, t
     // Remaining rows: the matches, scrolled to keep the selection visible.
     let rows = inner.height.saturating_sub(1) as usize;
     if rows == 0 {
-        return;
+        return empty;
     }
     let matches = palette.matches();
     let selected = palette.selected();
@@ -210,6 +218,7 @@ pub fn render_palette(frame: &mut Frame, area: Rect, palette: &CommandPalette, t
         ..inner
     };
     frame.render_widget(Paragraph::new(lines).style(styles.palette_item), list_area);
+    list_area
 }
 
 /// Draw the "terminal too small" notice centered in `area`.

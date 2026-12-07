@@ -7,6 +7,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Theme picker with live preview and persistence in the TUI (issue #78): the
+  "Theme: choose…" palette command opens a picker that previews each theme as
+  the selection moves (Enter applies, Esc reverts), and the chosen theme is
+  saved to the config and restored on the next run. The existing `theme-*`
+  palette commands now persist too. Added `Theme::from_name` to `veltor-ui`.
 - Shell-profile picker and a `+` tab affordance in the TUI (issue #77): the tab
   bar now shows a `+` for opening another tab, and the "New tab (choose shell…)"
   palette command opens a picker of the detected shells (PowerShell, Windows

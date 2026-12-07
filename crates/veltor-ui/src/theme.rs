@@ -36,6 +36,12 @@ impl Theme {
         }
     }
 
+    /// Parse a theme from its stable name, as stored in config. Unknown names
+    /// yield `None` so the caller can fall back to the default.
+    pub fn from_name(name: &str) -> Option<Theme> {
+        Theme::ALL.into_iter().find(|t| t.name() == name)
+    }
+
     /// The next theme in cycle order (wraps around).
     pub fn next(self) -> Theme {
         match self {
@@ -176,6 +182,14 @@ mod tests {
         assert_eq!(Theme::Default.name(), "default");
         assert_eq!(Theme::NoColor.name(), "no-color");
         assert_eq!(Theme::HighContrast.name(), "high-contrast");
+    }
+
+    #[test]
+    fn from_name_round_trips_and_rejects_unknown() {
+        for theme in Theme::ALL {
+            assert_eq!(Theme::from_name(theme.name()), Some(theme));
+        }
+        assert_eq!(Theme::from_name("nope"), None);
     }
 
     #[test]

@@ -7,6 +7,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Packaging and releases (Phase 7, issue #27): a tag-triggered release pipeline
+  configured by cargo-dist metadata (`[workspace.metadata.dist]`). It builds the
+  native targets (Linux/Windows x86_64, macOS Intel + Apple Silicon), packages
+  them (archives plus `.deb`/`.rpm` on Linux via cargo-deb / cargo-generate-rpm),
+  emits per-file SHA-256 checksums and a CycloneDX SBOM, and publishes them to a
+  GitHub Release. Binary signing (Windows + macOS), macOS notarization, the ARM
+  cross builds and the registry publish jobs (Homebrew/winget/Scoop/AUR) are
+  scaffolded but inert until their secrets/accounts are provisioned — a tag never
+  fails for want of a certificate. Documented in `docs/releasing.md`; updates
+  stay opt-in with no telemetry.
 - Test suite, benchmarks and fuzzing (Phase 7, issue #26): on top of the
   existing per-crate unit tests and UI snapshot tests (insta + `TestBackend`),
   add a storage config integration test (serialize → parse → equal, real

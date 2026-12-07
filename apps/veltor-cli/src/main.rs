@@ -36,7 +36,7 @@ use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifier
 use ratatui::layout::{Alignment, Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::{DefaultTerminal, Frame};
 use veltor_editor::{
     editor_command, resolve_editor, Document, FileWatcher, HighlightKind, HighlightSpan, Language,
@@ -1873,13 +1873,13 @@ impl App {
         let height = (area.height * 8 / 10).clamp(12.min(area.height), area.height);
         let rect = veltor_ui::centered_rect(area, width, height);
 
-        frame.render_widget(Clear, rect);
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(styles.palette_border)
-            .title(format!(" Explorer  {} ", explorer.status));
-        let inner = block.inner(rect);
-        frame.render_widget(block, rect);
+        let inner = veltor_ui::render_overlay(
+            frame,
+            rect,
+            self.theme,
+            &format!("Explorer  {}", explorer.status),
+            "↑↓ move · Enter open · e edit · o $EDITOR · y copy · ← parent · Esc",
+        );
 
         let [list_area, preview_area] =
             Layout::horizontal([Constraint::Percentage(45), Constraint::Percentage(55)])
@@ -1902,6 +1902,9 @@ impl App {
             state.select(Some(explorer.selected));
         }
         frame.render_stateful_widget(list, list_area, &mut state);
+        if explorer.entries.is_empty() {
+            veltor_ui::render_empty_state(frame, list_area, self.theme, "empty folder");
+        }
 
         let preview = match &explorer.preview {
             Some(p) if p.binary => "[binary file]".to_owned(),
@@ -1932,18 +1935,18 @@ impl App {
         let height = (area.height * 8 / 10).clamp(12.min(area.height), area.height);
         let rect = veltor_ui::centered_rect(area, width, height);
 
-        frame.render_widget(Clear, rect);
         let title = if panel.status_msg.is_empty() {
-            format!(" Git  on {} ", panel.branch)
+            format!("Git  on {}", panel.branch)
         } else {
-            format!(" Git  on {}  ·  {} ", panel.branch, panel.status_msg)
+            format!("Git  on {}  ·  {}", panel.branch, panel.status_msg)
         };
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(styles.palette_border)
-            .title(title);
-        let inner = block.inner(rect);
-        frame.render_widget(block, rect);
+        let inner = veltor_ui::render_overlay(
+            frame,
+            rect,
+            self.theme,
+            &title,
+            "↑↓ move · s stage · u unstage · o external tool · Esc",
+        );
 
         let [list_area, info_area] =
             Layout::horizontal([Constraint::Percentage(45), Constraint::Percentage(55)])
@@ -2066,13 +2069,13 @@ impl App {
         let height = (area.height * 9 / 10).clamp(16.min(area.height), area.height);
         let rect = veltor_ui::centered_rect(area, width, height);
 
-        frame.render_widget(Clear, rect);
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(styles.palette_border)
-            .title(panel.title());
-        let inner = block.inner(rect);
-        frame.render_widget(block, rect);
+        let inner = veltor_ui::render_overlay(
+            frame,
+            rect,
+            self.theme,
+            panel.title().trim(),
+            "↑↓ rows · s sort cpu/mem · p pause · +/- interval · r refresh · Esc",
+        );
 
         let para = Paragraph::new(panel.body())
             .style(styles.palette_item)
@@ -2180,33 +2183,34 @@ impl App {
         let height = (area.height * 7 / 10).clamp(10.min(area.height), area.height);
         let rect = veltor_ui::centered_rect(area, width, height);
 
-        frame.render_widget(Clear, rect);
         let running = self.tasks.running_count();
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(styles.palette_border)
-            .title(format!(" Tasks · {running} running "));
-        let inner = block.inner(rect);
-        frame.render_widget(block, rect);
+        let inner = veltor_ui::render_overlay(
+            frame,
+            rect,
+            self.theme,
+            &format!("Tasks · {running} running"),
+            "↑↓ select · c cancel/close · x clear finished · Esc",
+        );
 
-        let items: Vec<ListItem> = if self.tasks.is_empty() {
-            vec![ListItem::new("no tasks")]
-        } else {
-            self.tasks
-                .list()
-                .iter()
-                .map(|t| {
-                    let kind = match t.kind {
-                        veltor_core::TaskKind::Command => "term",
-                        veltor_core::TaskKind::Ssh => "ssh",
-                        veltor_core::TaskKind::Agent => "agent",
-                        veltor_core::TaskKind::Docker => "docker",
-                        veltor_core::TaskKind::Other => "proc",
-                    };
-                    ListItem::new(format!("{:<6} {:<11} {}", kind, t.status.label(), t.label))
-                })
-                .collect()
-        };
+        if self.tasks.is_empty() {
+            veltor_ui::render_empty_state(frame, inner, self.theme, "no tasks");
+            return;
+        }
+        let items: Vec<ListItem> = self
+            .tasks
+            .list()
+            .iter()
+            .map(|t| {
+                let kind = match t.kind {
+                    veltor_core::TaskKind::Command => "term",
+                    veltor_core::TaskKind::Ssh => "ssh",
+                    veltor_core::TaskKind::Agent => "agent",
+                    veltor_core::TaskKind::Docker => "docker",
+                    veltor_core::TaskKind::Other => "proc",
+                };
+                ListItem::new(format!("{:<6} {:<11} {}", kind, t.status.label(), t.label))
+            })
+            .collect();
         let list = List::new(items)
             .style(styles.palette_item)
             .highlight_style(styles.palette_selected.add_modifier(Modifier::BOLD));
@@ -2393,18 +2397,17 @@ impl App {
         let width = (area.width * 9 / 10).clamp(56.min(area.width), area.width);
         let height = (area.height * 9 / 10).clamp(16.min(area.height), area.height);
         let rect = veltor_ui::centered_rect(area, width, height);
-        frame.render_widget(Clear, rect);
-
-        let outer = Block::default()
-            .borders(Borders::ALL)
-            .border_style(styles.palette_border)
-            .title(format!(
-                " Agents · {} active · {} pending ",
+        let inner = veltor_ui::render_overlay(
+            frame,
+            rect,
+            self.theme,
+            &format!(
+                "Agents · {} active · {} pending",
                 self.agents.active().count(),
                 self.approvals.pending_count()
-            ));
-        let inner = outer.inner(rect);
-        frame.render_widget(outer, rect);
+            ),
+            "Tab switch · ↑↓ select · a/o/r decide · c cancel · x prune · Esc",
+        );
 
         let rows =
             Layout::vertical([Constraint::Percentage(55), Constraint::Percentage(45)]).split(inner);
@@ -2680,18 +2683,17 @@ impl App {
         let width = (area.width * 9 / 10).clamp(60.min(area.width), area.width);
         let height = (area.height * 9 / 10).clamp(16.min(area.height), area.height);
         let rect = veltor_ui::centered_rect(area, width, height);
-        frame.render_widget(Clear, rect);
-
-        let outer = Block::default()
-            .borders(Borders::ALL)
-            .border_style(styles.palette_border)
-            .title(format!(
-                " MCP · {} server(s) · {} logged call(s) ",
+        let inner = veltor_ui::render_overlay(
+            frame,
+            rect,
+            self.theme,
+            &format!(
+                "MCP · {} server(s) · {} logged call(s)",
                 self.mcp_servers.len(),
                 self.mcp_log.len()
-            ));
-        let inner = outer.inner(rect);
-        frame.render_widget(outer, rect);
+            ),
+            "Tab switch · ↑↓ · s start · y confirm · 1/2/3 allow/ask/deny · Enter call · Esc",
+        );
 
         let rows =
             Layout::vertical([Constraint::Percentage(70), Constraint::Percentage(30)]).split(inner);
@@ -2897,13 +2899,13 @@ impl App {
         let width = 34u16.min(area.width);
         let height = (Theme::ALL.len() as u16 + 2).clamp(3, area.height);
         let rect = veltor_ui::centered_rect(area, width, height);
-        frame.render_widget(Clear, rect);
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(styles.palette_border)
-            .title(" Theme ");
-        let inner = block.inner(rect);
-        frame.render_widget(block, rect);
+        let inner = veltor_ui::render_overlay(
+            frame,
+            rect,
+            self.theme,
+            "Theme",
+            "↑↓ preview · Enter apply · Esc cancel",
+        );
 
         let items: Vec<ListItem> = Theme::ALL
             .iter()
@@ -2973,22 +2975,23 @@ impl App {
         let width = 42u16.min(area.width);
         let height = (self.profiles.len() as u16 + 2).clamp(3, area.height);
         let rect = veltor_ui::centered_rect(area, width, height);
-        frame.render_widget(Clear, rect);
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(styles.palette_border)
-            .title(" New tab — choose shell ");
-        let inner = block.inner(rect);
-        frame.render_widget(block, rect);
+        let inner = veltor_ui::render_overlay(
+            frame,
+            rect,
+            self.theme,
+            "New tab — choose shell",
+            "↑↓ select · Enter open · Esc close",
+        );
 
-        let items: Vec<ListItem> = if self.profiles.is_empty() {
-            vec![ListItem::new("no shells detected")]
-        } else {
-            self.profiles
-                .iter()
-                .map(|p| ListItem::new(format!(" {} ", p.name)))
-                .collect()
-        };
+        if self.profiles.is_empty() {
+            veltor_ui::render_empty_state(frame, inner, self.theme, "no shells detected");
+            return;
+        }
+        let items: Vec<ListItem> = self
+            .profiles
+            .iter()
+            .map(|p| ListItem::new(format!(" {} ", p.name)))
+            .collect();
         let list = List::new(items)
             .style(styles.palette_item)
             .highlight_style(styles.palette_selected.add_modifier(Modifier::BOLD));
@@ -3018,13 +3021,7 @@ impl App {
         let width = 38u16.min(area.width);
         let height = (lines.len() as u16 + 2).min(area.height);
         let rect = veltor_ui::centered_rect(area, width, height);
-        frame.render_widget(Clear, rect);
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(styles.palette_border)
-            .title(" Ctrl+G then… ");
-        let inner = block.inner(rect);
-        frame.render_widget(block, rect);
+        let inner = veltor_ui::render_overlay(frame, rect, self.theme, "Ctrl+G then…", "");
         frame.render_widget(
             Paragraph::new(lines.join("\n")).style(styles.palette_item),
             inner,
@@ -3041,13 +3038,8 @@ impl App {
         let width = (area.width * 8 / 10).clamp(52.min(area.width), area.width);
         let height = (area.height * 9 / 10).clamp(18.min(area.height), area.height);
         let rect = veltor_ui::centered_rect(area, width, height);
-        frame.render_widget(Clear, rect);
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(styles.palette_border)
-            .title(" Help · keyboard ");
-        let inner = block.inner(rect);
-        frame.render_widget(block, rect);
+        let inner =
+            veltor_ui::render_overlay(frame, rect, self.theme, "Help · keyboard", "any key closes");
 
         let mut s = String::new();
         let _ = writeln!(s, "Command prefix: Ctrl+G, then one of:");

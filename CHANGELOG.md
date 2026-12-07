@@ -7,6 +7,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Consistent overlay chrome across the TUI (issue #79): a reusable
+  `render_overlay` helper (themed border, top title, bottom key-hint footer and
+  the inner body rect) and a `render_empty_state` helper in `veltor-ui`. Every
+  overlay (explorer, git, monitor, tasks, agents, MCP, help, which-key, theme
+  and shell-profile pickers) now uses them, so borders, centering, titles and
+  footers match and empty panels show a readable message.
 - Theme picker with live preview and persistence in the TUI (issue #78): the
   "Theme: choose…" palette command opens a picker that previews each theme as
   the selection moves (Enter applies, Esc reverts), and the chosen theme is

@@ -2,7 +2,8 @@
 //! overlay, and the "terminal too small" notice. These draw on top of the
 //! panels and are themed via [`crate::Theme`].
 
-use ratatui::layout::{Position, Rect};
+use ratatui::layout::{Alignment, Position, Rect};
+use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui::Frame;
@@ -34,6 +35,57 @@ pub fn centered_rect(area: Rect, width: u16, height: u16) -> Rect {
         width: w,
         height: h,
     }
+}
+
+/// Draw the standard overlay frame into `area`: clear the region, draw a themed
+/// border with `title` along the top and a key-hint `footer` along the bottom,
+/// and return the inner [`Rect`] the caller should render its body into. This
+/// gives every overlay the same border, title placement and footer (issue #79).
+pub fn render_overlay(
+    frame: &mut Frame,
+    area: Rect,
+    theme: Theme,
+    title: &str,
+    footer: &str,
+) -> Rect {
+    let styles = theme.styles();
+    frame.render_widget(Clear, area);
+    let mut block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(styles.palette_border)
+        .title_top(Line::from(Span::styled(
+            format!(" {title} "),
+            styles.palette_match,
+        )));
+    if !footer.is_empty() {
+        block = block.title_bottom(
+            Line::from(Span::styled(format!(" {footer} "), styles.palette_item)).right_aligned(),
+        );
+    }
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    inner
+}
+
+/// Draw a dimmed, centered empty-state `message` into `area`, for an overlay
+/// whose panel currently has no data (issue #79).
+pub fn render_empty_state(frame: &mut Frame, area: Rect, theme: Theme, message: &str) {
+    if area.height == 0 || area.width == 0 {
+        return;
+    }
+    let styles = theme.styles();
+    let row = Rect {
+        x: area.x,
+        y: area.y + area.height / 2,
+        width: area.width,
+        height: 1,
+    };
+    frame.render_widget(
+        Paragraph::new(message)
+            .style(styles.palette_item.add_modifier(Modifier::DIM))
+            .alignment(Alignment::Center),
+        row,
+    );
 }
 
 /// Draw the status bar: a mode indicator (`TERMINAL` or `COMMAND`) followed by

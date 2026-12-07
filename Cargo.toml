@@ -51,6 +51,7 @@ veltor-editor = { path = "crates/veltor-editor", version = "0.0.0" }
 veltor-ssh = { path = "crates/veltor-ssh", version = "0.0.0" }
 veltor-ui = { path = "crates/veltor-ui", version = "0.0.0" }
 veltor-ai = { path = "crates/veltor-ai", version = "0.0.0" }
+veltor-context = { path = "crates/veltor-context", version = "0.0.0" }
 
 [profile.release]
 opt-level = 3

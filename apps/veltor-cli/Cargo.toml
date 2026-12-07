@@ -24,6 +24,7 @@ veltor-git.workspace = true
 veltor-ssh.workspace = true
 veltor-security.workspace = true
 veltor-ai.workspace = true
+veltor-context.workspace = true
 tokio = { version = "1.54.1", default-features = false, features = [
     "rt-multi-thread",
 ] }

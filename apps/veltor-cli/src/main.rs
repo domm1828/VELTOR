@@ -73,6 +73,7 @@ fn main() -> ExitCode {
         Some("agents") => agents_list(),
         Some("agent") => agent_run(&args[1..]),
         Some("ai") => ai_cmd(&args[1..]),
+        Some("context") => context_cmd(&args[1..]),
         Some("tui") | None => match run_tui() {
             Ok(code) => code,
             Err(err) => {
@@ -104,6 +105,7 @@ fn print_help() {
         "    ai login <p>   Store a provider's API key in the OS keyring (from VELTOR_AI_KEY)"
     );
     println!("    ai ask <p> <model> <prompt>  Stream a completion from a provider");
+    println!("    context preview <files...>   Preview AI context (tokens) and scan for secrets");
     println!();
     println!("OPTIONS:");
     println!("    -h, --help     Print this help");
@@ -392,6 +394,63 @@ fn ai_ask(args: &[String]) -> ExitCode {
         Err(e) => {
             eprintln!("veltor: {e}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+/// `veltor context preview <files...>` — gather selected files from the current
+/// workspace, show the exact list and token estimate, and scan for secrets,
+/// refusing (with file and line) if any are found (issue #20).
+fn context_cmd(rest: &[String]) -> ExitCode {
+    use veltor_context::{gather_file, ContextSet};
+    use veltor_files::Workspace;
+
+    if rest.first().map(String::as_str) != Some("preview") || rest.len() < 2 {
+        eprintln!("usage: veltor context preview <file> [file...]");
+        return ExitCode::from(2);
+    }
+
+    let cwd = match env::current_dir() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("veltor: cannot read current directory: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let ws = match Workspace::new(&cwd) {
+        Ok(w) => w,
+        Err(e) => {
+            eprintln!("veltor: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let mut items = Vec::new();
+    for rel in &rest[1..] {
+        match gather_file(&ws, rel) {
+            Ok(item) => items.push(item),
+            Err(e) => {
+                eprintln!("veltor: cannot read '{rel}': {e}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+
+    match ContextSet::build(items) {
+        Ok(set) => {
+            let preview = set.preview();
+            println!("Context preview — {} item(s):", preview.files.len());
+            for f in &preview.files {
+                println!("  {:>6} tok  {}", f.tokens, f.label);
+            }
+            println!("  {:>6} tok  TOTAL", preview.total_tokens);
+            println!("\nNo secrets found; safe to send.");
+            ExitCode::SUCCESS
+        }
+        Err(blocked) => {
+            eprint!("{blocked}");
+            eprintln!("\nSend blocked. Exclude the file(s) above or confirm explicitly.");
+            ExitCode::from(1)
         }
     }
 }

@@ -48,7 +48,10 @@ use veltor_i18n::{I18n, Lang};
 use veltor_ssh::SessionLocation;
 use veltor_terminal::{PtySession, SessionConfig, SessionManager};
 use veltor_ui::input::Action;
-use veltor_ui::{CommandPalette, InputRouter, PaletteItem, Routed, Theme};
+use veltor_ui::{
+    Clipboard, CommandPalette, InputRouter, MemoryClipboard, PaletteItem, Routed, SystemClipboard,
+    Theme,
+};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -718,6 +721,15 @@ fn docker_cmd() -> ExitCode {
     }
 }
 
+/// Open the OS clipboard, falling back to an in-memory one when there is no
+/// backend (e.g. a headless session) so copy/paste never crashes the TUI.
+fn open_clipboard() -> Box<dyn Clipboard> {
+    match SystemClipboard::new() {
+        Ok(cb) => Box::new(cb),
+        Err(_) => Box::new(MemoryClipboard::new()),
+    }
+}
+
 /// Set up the terminal, run the event loop, and restore on exit.
 fn run_tui() -> Result<ExitCode> {
     // Best-effort redacting file logging; failure must not block the TUI.
@@ -728,7 +740,11 @@ fn run_tui() -> Result<ExitCode> {
 
     veltor_ui::install_panic_hook();
     let mut terminal = ratatui::init();
+    // Bracketed paste: a terminal paste arrives as one Event::Paste, not as a
+    // storm of keystrokes, so it inserts atomically (issue #57). Best-effort.
+    let _ = crossterm::execute!(std::io::stdout(), crossterm::event::EnableBracketedPaste);
     let result = App::new(&terminal).and_then(|app| app.run(&mut terminal));
+    let _ = crossterm::execute!(std::io::stdout(), crossterm::event::DisableBracketedPaste);
     ratatui::restore();
     tracing::info!("veltor TUI stopped");
     result?;
@@ -773,6 +789,9 @@ struct App {
     size: (u16, u16),
     /// Counter for labeling new tabs.
     next_tab: usize,
+    /// The local clipboard for user copy/paste (OS-backed when available, else
+    /// an in-memory fallback so the feature never crashes).
+    clipboard: Box<dyn Clipboard>,
     should_quit: bool,
 }
 
@@ -810,6 +829,7 @@ impl App {
             hint: default_hint(),
             size: (cols, rows),
             next_tab: 2,
+            clipboard: open_clipboard(),
             should_quit: false,
         })
     }
@@ -834,6 +854,7 @@ impl App {
             if event::poll(Duration::from_millis(16))? {
                 match event::read()? {
                     Event::Key(key) if key.kind == KeyEventKind::Press => self.on_key(key)?,
+                    Event::Paste(text) => self.on_paste(&text),
                     Event::Resize(width, height) => {
                         let cols = width.max(1);
                         let rows = height.saturating_sub(2).max(1);
@@ -910,6 +931,39 @@ impl App {
     fn git_tool_pref_opt(&self) -> Option<&str> {
         let trimmed = self.git_tool_pref.trim();
         (!trimmed.is_empty()).then_some(trimmed)
+    }
+
+    /// Handle a bracketed paste: insert the text atomically into whatever has
+    /// focus — the editor buffer, the command palette, or the active shell
+    /// (issue #57).
+    fn on_paste(&mut self, text: &str) {
+        match self.overlay {
+            Overlay::Editor => {
+                if let Some(e) = self.editor.as_mut() {
+                    e.paste(text);
+                }
+            }
+            Overlay::Palette => {
+                for c in text.chars().filter(|c| *c != '\n' && *c != '\r') {
+                    self.palette.push(c);
+                }
+            }
+            Overlay::None => {
+                if let Some(session) = self.sessions.active_mut() {
+                    let _ = session.send_input(text.as_bytes());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Copy `text` to the local clipboard, reporting the outcome in the hint
+    /// line. A missing clipboard backend is reported, never fatal (issue #57).
+    fn copy_to_clipboard(&mut self, text: &str, what: &str) {
+        self.hint = match self.clipboard.set_text(text) {
+            Ok(()) => format!("Copied {what} to clipboard"),
+            Err(e) => format!("Clipboard unavailable: {e}"),
+        };
     }
 
     /// Route a key press: to the palette if it is open, otherwise through the
@@ -1084,7 +1138,7 @@ impl App {
                 self.explorer = Some(explorer);
                 self.overlay = Overlay::Explorer;
                 self.hint =
-                    "↑↓ move · Enter open/preview · e edit · o $EDITOR · ← parent · Esc close"
+                    "↑↓ move · Enter open/preview · e edit · o $EDITOR · y copy path · ← parent · Esc close"
                         .to_owned();
             }
             Err(err) => self.hint = format!("Explorer unavailable: {err}"),
@@ -1139,6 +1193,13 @@ impl App {
                     self.open_external_editor(&path);
                 }
             }
+            // Copy the selected path (file or directory) to the clipboard.
+            KeyCode::Char('y') => {
+                if let Some(path) = self.explorer_selected_path() {
+                    let text = path.display().to_string();
+                    self.copy_to_clipboard(&text, "path");
+                }
+            }
             _ => {}
         }
     }
@@ -1148,6 +1209,12 @@ impl App {
         let explorer = self.explorer.as_ref()?;
         let entry = explorer.entries.get(explorer.selected)?;
         (!entry.is_dir).then(|| entry.path.clone())
+    }
+
+    /// The selected explorer entry's path, whether file or directory.
+    fn explorer_selected_path(&self) -> Option<PathBuf> {
+        let explorer = self.explorer.as_ref()?;
+        Some(explorer.entries.get(explorer.selected)?.path.clone())
     }
 
     /// Open `path` in VELTOR's built-in editor: a new tab if the editor is
@@ -1258,6 +1325,20 @@ impl App {
                     let empty = self.editor.as_mut().is_some_and(Editor::close_tab);
                     if empty {
                         self.close_editor();
+                    }
+                }
+                // Copy the current line to the clipboard.
+                KeyCode::Char('c') => {
+                    if let Some(line) = self.editor.as_ref().map(Editor::current_line) {
+                        self.copy_to_clipboard(&line, "line");
+                    }
+                }
+                // Paste from the clipboard at the cursor.
+                KeyCode::Char('v') => {
+                    if let Ok(text) = self.clipboard.get_text() {
+                        if let Some(e) = self.editor.as_mut() {
+                            e.paste(&text);
+                        }
                     }
                 }
                 _ => {}
@@ -1473,7 +1554,7 @@ impl App {
             ""
         };
         let message = if tab.message.is_empty() {
-            "Ctrl+S save · Ctrl+F find · Ctrl+Z/Y undo · Ctrl+O open · Ctrl+←/→ tab · Esc close"
+            "Ctrl+S save · Ctrl+F find · Ctrl+Z/Y undo · Ctrl+C/V copy-line/paste · Ctrl+O open · Ctrl+←/→ tab · Esc close"
                 .to_owned()
         } else {
             tab.message.clone()
@@ -2029,6 +2110,28 @@ impl Editor {
 
     fn redo(&mut self) {
         self.tab_mut().buffer.redo();
+        self.after_edit();
+    }
+
+    /// The text of the line the cursor is on (for copy), without a trailing
+    /// newline.
+    fn current_line(&self) -> String {
+        let buffer = &self.tab().buffer;
+        let row = buffer.cursor().row;
+        buffer.line_text(row).trim_end_matches('\n').to_owned()
+    }
+
+    /// Insert pasted `text` at the cursor as one edit, mapping newlines to real
+    /// line breaks.
+    fn paste(&mut self, text: &str) {
+        let buffer = &mut self.tab_mut().buffer;
+        for c in text.chars() {
+            match c {
+                '\n' => buffer.insert_newline(),
+                '\r' => {}
+                other => buffer.insert_char(other),
+            }
+        }
         self.after_edit();
     }
 

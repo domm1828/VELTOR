@@ -35,7 +35,13 @@ allow = [
     "CC0-1.0",
 ]
 confidence-threshold = 0.9
-exceptions = []
+# BSL-1.0 is accepted only for the Windows clipboard backend of `arboard`
+# (plan §"Portapapeles local"), narrowly, per ADR 0005 — not added to the
+# blanket allow list above.
+exceptions = [
+    { name = "clipboard-win", allow = ["BSL-1.0"] },
+    { name = "error-code", allow = ["BSL-1.0"] },
+]
 
 [bans]
 # Evitar múltiples versiones del mismo crate cuando sea posible (solo avisa).

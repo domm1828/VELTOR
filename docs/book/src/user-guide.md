@@ -64,6 +64,22 @@ In the file explorer, `e` opens the selected file in the editor, `o` in
 finds, `Ctrl+Z`/`Ctrl+Y` undo/redo, and `Ctrl+C`/`Ctrl+V` copy the current line
 and paste. Every other key goes to the shell.
 
+## Mouse
+
+VELTOR captures the mouse so you can drive it without memorizing keys:
+
+- **Click a tab** to focus it; **middle-click a tab** to close it; **click the
+  `+`** to open the new-tab shell picker.
+- **Click a row** in the command palette (runs it) or in an overlay list
+  (explorer, git, tasks, theme and shell pickers) to select it.
+- **Wheel** scrolls the terminal scrollback when no overlay is open, and the
+  selection in long overlay lists otherwise.
+
+While the mouse is captured, full-screen programs running inside a tab (vim,
+htop, …) do not receive mouse events, and your terminal's native click-drag
+selection may be intercepted — hold **Shift** while selecting to bypass capture
+and copy text the usual way (supported by most terminals).
+
 ## Language
 
 VELTOR's interface is available in **English** (default) and **Spanish**. Set

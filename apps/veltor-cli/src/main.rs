@@ -32,7 +32,10 @@ use std::process::{Command, ExitCode};
 use std::time::Duration;
 
 use anyhow::Result;
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
+    MouseEventKind,
+};
 use ratatui::layout::{Alignment, Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -811,12 +814,25 @@ fn run_tui() -> Result<ExitCode> {
     // Bracketed paste: a terminal paste arrives as one Event::Paste, not as a
     // storm of keystrokes, so it inserts atomically (issue #57). Best-effort.
     let _ = crossterm::execute!(std::io::stdout(), crossterm::event::EnableBracketedPaste);
+    // Mouse capture: clicks select tabs/overlay rows and the wheel scrolls the
+    // scrollback and long lists (issue #81). While captured, inner TUI apps do
+    // not receive mouse events; most terminals still allow native selection with
+    // Shift held. Best-effort.
+    let _ = crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture);
     let result = App::new(&terminal).and_then(|app| app.run(&mut terminal));
+    let _ = crossterm::execute!(std::io::stdout(), crossterm::event::DisableMouseCapture);
     let _ = crossterm::execute!(std::io::stdout(), crossterm::event::DisableBracketedPaste);
     ratatui::restore();
     tracing::info!("veltor TUI stopped");
     result?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// What a click on the tab bar landed on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TabHit {
+    Tab(usize),
+    Plus,
 }
 
 /// What, if anything, is overlaid on top of the panels.
@@ -911,6 +927,10 @@ struct App {
     /// Theme picker: selection index and the theme to restore on cancel.
     theme_sel: usize,
     theme_original: Theme,
+    /// Mouse geometry recorded during draw: the tab bar rect and the active
+    /// overlay's clickable list rows (item `i` at `y + i`). Updated each frame.
+    tabs_geom: std::cell::Cell<Option<Rect>>,
+    click_body: std::cell::Cell<Option<Rect>>,
     /// Configured external Git tool (empty = auto-detect), from the TOML config.
     git_tool_pref: String,
     /// A pending request to suspend the TUI and run a process (name + command).
@@ -1001,6 +1021,8 @@ impl App {
             profile_sel: 0,
             theme_sel: 0,
             theme_original: theme,
+            tabs_geom: std::cell::Cell::new(None),
+            click_body: std::cell::Cell::new(None),
             git_tool_pref,
             pending_launch: None,
             session_location: SessionLocation::Local,
@@ -1039,6 +1061,7 @@ impl App {
             if event::poll(Duration::from_millis(16))? {
                 match event::read()? {
                     Event::Key(key) if key.kind == KeyEventKind::Press => self.on_key(key)?,
+                    Event::Mouse(mouse) => self.on_mouse(mouse),
                     Event::Paste(text) => self.on_paste(&text),
                     Event::Resize(width, height) => {
                         let cols = width.max(1);
@@ -1082,9 +1105,12 @@ impl App {
         let task = self
             .tasks
             .start(veltor_core::TaskKind::Other, name.to_owned());
+        // Release mouse capture so the external process gets a normal terminal.
+        let _ = crossterm::execute!(std::io::stdout(), crossterm::event::DisableMouseCapture);
         ratatui::restore();
         let status = command.status();
         *terminal = ratatui::init();
+        let _ = crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture);
         let _ = terminal.clear();
         self.hint = match &status {
             Ok(s) if s.success() => format!("{name} exited"),
@@ -1250,6 +1276,195 @@ impl App {
             Routed::Fire(action) => self.apply_action(action)?,
         }
         Ok(())
+    }
+
+    /// Route a mouse event: left/middle clicks on tabs and overlay rows, and
+    /// the wheel on the scrollback and long lists (issue #81).
+    fn on_mouse(&mut self, mouse: MouseEvent) {
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.on_mouse_click(mouse.column, mouse.row, false);
+            }
+            MouseEventKind::Down(MouseButton::Middle) => {
+                self.on_mouse_click(mouse.column, mouse.row, true);
+            }
+            MouseEventKind::ScrollUp => self.on_mouse_scroll(true),
+            MouseEventKind::ScrollDown => self.on_mouse_scroll(false),
+            _ => {}
+        }
+    }
+
+    /// The tab index or the `+` affordance at a column on the tab bar, from the
+    /// same span widths [`veltor_ui::render_tabs`] lays out.
+    fn tab_hit_at(&self, col: u16, bar: Rect) -> Option<TabHit> {
+        let labels = self.sessions.labels();
+        let mut x = bar.x;
+        for (i, label) in labels.iter().enumerate() {
+            let w = format!(" {}:{} ", i + 1, label).chars().count() as u16;
+            if col >= x && col < x + w {
+                return Some(TabHit::Tab(i));
+            }
+            x += w;
+        }
+        if col >= x && col < x + 3 {
+            return Some(TabHit::Plus);
+        }
+        None
+    }
+
+    fn on_mouse_click(&mut self, col: u16, row: u16, middle: bool) {
+        // Tab bar: only when no overlay is covering it.
+        if self.overlay == Overlay::None {
+            if let Some(bar) = self.tabs_geom.get() {
+                if row == bar.y {
+                    match self.tab_hit_at(col, bar) {
+                        Some(TabHit::Tab(i)) => {
+                            self.sessions.focus(i);
+                            if middle && !self.sessions.close_active() {
+                                self.should_quit = true;
+                            }
+                        }
+                        Some(TabHit::Plus) if !middle => self.open_profiles(),
+                        Some(TabHit::Plus) | None => {}
+                    }
+                    return;
+                }
+            }
+        }
+
+        // Overlay list rows: item `i` sits at `body.y + i`.
+        let Some(body) = self.click_body.get() else {
+            return;
+        };
+        if col < body.x || col >= body.x + body.width || row < body.y || row >= body.y + body.height
+        {
+            return;
+        }
+        let rel = (row - body.y) as usize;
+        match self.overlay {
+            Overlay::Palette => {
+                // Map through the same scroll offset the palette renders with.
+                let rows = body.height as usize;
+                let offset = self
+                    .palette
+                    .selected()
+                    .saturating_sub(rows.saturating_sub(1));
+                let idx = offset + rel;
+                if idx < self.palette.matches().len() {
+                    if let Some(id) = self
+                        .palette
+                        .matches()
+                        .get(idx)
+                        .map(|m| self.palette.item(m).id.clone())
+                    {
+                        self.overlay = Overlay::None;
+                        self.palette.record_use(&id);
+                        self.run_command(&id);
+                    }
+                }
+            }
+            Overlay::Explorer => {
+                if let Some(explorer) = self.explorer.as_mut() {
+                    if rel < explorer.entries.len() {
+                        explorer.selected = rel;
+                    }
+                }
+            }
+            Overlay::Git => {
+                if let Some(panel) = self.git.as_mut() {
+                    if rel < panel.files.len() {
+                        panel.selected = rel;
+                    }
+                }
+            }
+            Overlay::Tasks => {
+                if rel < self.tasks.list().len() {
+                    self.task_sel = rel;
+                }
+            }
+            Overlay::Profiles if rel < self.profiles.len() => self.profile_sel = rel,
+            Overlay::Theme if rel < Theme::ALL.len() => {
+                self.theme_sel = rel;
+                self.theme = Theme::ALL[rel];
+            }
+            _ => {}
+        }
+    }
+
+    fn on_mouse_scroll(&mut self, up: bool) {
+        match self.overlay {
+            Overlay::None => {
+                if let Some(s) = self.sessions.active_mut() {
+                    if up {
+                        s.scroll_up(3);
+                    } else {
+                        s.scroll_down(3);
+                    }
+                }
+            }
+            Overlay::Palette => {
+                if up {
+                    self.palette.select_prev();
+                } else {
+                    self.palette.select_next();
+                }
+            }
+            Overlay::Explorer => {
+                if let Some(explorer) = self.explorer.as_mut() {
+                    if up {
+                        explorer.select_prev();
+                    } else {
+                        explorer.select_next();
+                    }
+                }
+            }
+            Overlay::Git => {
+                if let Some(panel) = self.git.as_mut() {
+                    if up {
+                        panel.select_prev();
+                    } else {
+                        panel.select_next();
+                    }
+                }
+            }
+            Overlay::Tasks => {
+                if up {
+                    self.task_sel = self.task_sel.saturating_sub(1);
+                } else if !self.tasks.is_empty() {
+                    self.task_sel = (self.task_sel + 1).min(self.tasks.list().len() - 1);
+                }
+            }
+            Overlay::Agents => {
+                if up {
+                    self.agent_sel = self.agent_sel.saturating_sub(1);
+                } else if !self.agents.is_empty() {
+                    self.agent_sel = (self.agent_sel + 1).min(self.agents.entries().len() - 1);
+                }
+            }
+            Overlay::Mcp => {
+                if up {
+                    self.mcp_server_sel = self.mcp_server_sel.saturating_sub(1);
+                } else if !self.mcp_servers.is_empty() {
+                    self.mcp_server_sel = (self.mcp_server_sel + 1).min(self.mcp_servers.len() - 1);
+                }
+            }
+            Overlay::Profiles => {
+                if up {
+                    self.profile_sel = self.profile_sel.saturating_sub(1);
+                } else if !self.profiles.is_empty() {
+                    self.profile_sel = (self.profile_sel + 1).min(self.profiles.len() - 1);
+                }
+            }
+            Overlay::Theme => {
+                if up {
+                    self.theme_sel = self.theme_sel.saturating_sub(1);
+                } else {
+                    self.theme_sel = (self.theme_sel + 1).min(Theme::ALL.len() - 1);
+                }
+                self.theme = Theme::ALL[self.theme_sel];
+            }
+            _ => {}
+        }
     }
 
     fn on_palette_key(&mut self, key: KeyEvent) {
@@ -1674,6 +1889,9 @@ impl App {
 
     fn draw(&self, frame: &mut Frame) {
         let area = frame.area();
+        // Mouse geometry is recomputed every frame; clear last frame's.
+        self.tabs_geom.set(None);
+        self.click_body.set(None);
         if !veltor_ui::chrome::fits_minimum(area) {
             veltor_ui::render_too_small(frame, area, self.theme);
             return;
@@ -1698,6 +1916,7 @@ impl App {
             Layout::horizontal([Constraint::Min(0), Constraint::Length(ind_width)])
                 .areas(tabs_area);
         let labels = self.sessions.labels();
+        self.tabs_geom.set(Some(tabs_left));
         veltor_ui::render_tabs(
             frame,
             tabs_left,
@@ -1748,7 +1967,8 @@ impl App {
         match self.overlay {
             Overlay::Palette => {
                 let rect = veltor_ui::centered_rect(area, 52, 12);
-                veltor_ui::render_palette(frame, rect, &self.palette, self.theme);
+                let rows = veltor_ui::render_palette(frame, rect, &self.palette, self.theme);
+                self.click_body.set(Some(rows));
             }
             Overlay::Explorer => self.draw_explorer(frame, area),
             Overlay::Git => self.draw_git(frame, area),
@@ -1905,6 +2125,7 @@ impl App {
             state.select(Some(explorer.selected));
         }
         frame.render_stateful_widget(list, list_area, &mut state);
+        self.click_body.set(Some(list_area));
         if explorer.entries.is_empty() {
             veltor_ui::render_empty_state(frame, list_area, self.theme, "empty folder");
         }
@@ -1972,6 +2193,7 @@ impl App {
             state.select(Some(panel.selected));
         }
         frame.render_stateful_widget(list, list_area, &mut state);
+        self.click_body.set(Some(list_area));
 
         let mut info = String::from("Recent commits\n");
         if panel.commits.is_empty() {
@@ -2223,6 +2445,7 @@ impl App {
             state.select(Some(self.task_sel.min(max)));
         }
         frame.render_stateful_widget(list, inner, &mut state);
+        self.click_body.set(Some(inner));
     }
 
     /// Open the agents overlay, focusing the approvals pane when any is pending.
@@ -2920,6 +3143,7 @@ impl App {
         let mut state = ListState::default();
         state.select(Some(self.theme_sel.min(Theme::ALL.len() - 1)));
         frame.render_stateful_widget(list, inner, &mut state);
+        self.click_body.set(Some(inner));
     }
 
     /// Open the new-tab shell-profile picker.
@@ -3004,6 +3228,7 @@ impl App {
             state.select(Some(self.profile_sel.min(max)));
         }
         frame.render_stateful_widget(list, inner, &mut state);
+        self.click_body.set(Some(inner));
     }
 
     /// Open the full keybinding help overlay.

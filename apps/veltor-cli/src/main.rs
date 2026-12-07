@@ -74,6 +74,7 @@ fn main() -> ExitCode {
         Some("agent") => agent_run(&args[1..]),
         Some("ai") => ai_cmd(&args[1..]),
         Some("context") => context_cmd(&args[1..]),
+        Some("mcp") => mcp_cmd(&args[1..]),
         Some("tui") | None => match run_tui() {
             Ok(code) => code,
             Err(err) => {
@@ -106,6 +107,7 @@ fn print_help() {
     );
     println!("    ai ask <p> <model> <prompt>  Stream a completion from a provider");
     println!("    context preview <files...>   Preview AI context (tokens) and scan for secrets");
+    println!("    mcp tools <command> [args...]  Start a declared MCP server and list its tools");
     println!();
     println!("OPTIONS:");
     println!("    -h, --help     Print this help");
@@ -451,6 +453,58 @@ fn context_cmd(rest: &[String]) -> ExitCode {
             eprint!("{blocked}");
             eprintln!("\nSend blocked. Exclude the file(s) above or confirm explicitly.");
             ExitCode::from(1)
+        }
+    }
+}
+
+/// `veltor mcp tools <command> [args...]` — start a user-declared stdio MCP
+/// server, run the initialize handshake and list its tools (issue #22).
+/// Network/process-facing: needs a real MCP server installed.
+fn mcp_cmd(rest: &[String]) -> ExitCode {
+    use veltor_mcp::{McpClient, ServerConfig, ServerSource};
+
+    if rest.first().map(String::as_str) != Some("tools") || rest.len() < 2 {
+        eprintln!("usage: veltor mcp tools <command> [args...]");
+        return ExitCode::from(2);
+    }
+    let command = rest[1].clone();
+    let args: Vec<String> = rest[2..].to_vec();
+
+    // A server the user launched by hand is a user declaration: trusted.
+    let config = ServerConfig::new("cli", command, args, ServerSource::UserConfig);
+
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("veltor: could not start async runtime: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let result = runtime.block_on(async {
+        // The user invoked this directly, so confirmation is implied.
+        let mut client = McpClient::start(&config, true)?;
+        client.initialize().await?;
+        let tools = client.list_tools().await?;
+        let _ = client.stop().await;
+        Ok::<_, veltor_mcp::McpError>(tools)
+    });
+
+    match result {
+        Ok(tools) => {
+            println!("MCP server exposes {} tool(s):", tools.len());
+            for t in &tools {
+                if t.description.is_empty() {
+                    println!("  {}", t.name);
+                } else {
+                    println!("  {:<24} {}", t.name, t.description);
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("veltor: {e}");
+            ExitCode::FAILURE
         }
     }
 }

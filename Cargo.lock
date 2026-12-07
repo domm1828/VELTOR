@@ -4449,6 +4449,7 @@ dependencies = [
  "veltor-files",
  "veltor-git",
  "veltor-i18n",
+ "veltor-mcp",
  "veltor-security",
  "veltor-ssh",
  "veltor-storage",
@@ -4529,6 +4530,11 @@ version = "0.0.0"
 [[package]]
 name = "veltor-mcp"
 version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tokio",
+]
 
 [[package]]
 name = "veltor-monitor"

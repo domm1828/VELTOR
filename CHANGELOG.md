@@ -7,6 +7,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- MCP integration with explicit servers and per-tool permissions (Phase 5):
+  `veltor-mcp` connects to declared Model Context Protocol servers over stdio
+  (newline-delimited JSON-RPC: `initialize`, `tools/list`, `tools/call`), lists
+  their tools, and calls them under **per-tool permissions** (default *ask*, so
+  nothing runs silently), recording every call in an audit log. Because an MCP
+  server runs the user's code, each server must be declared explicitly and
+  **a server that came from a repository never starts without explicit
+  confirmation**. MCP is a module independent of the AI provider. The CLI gains
+  `veltor mcp tools <command>` to start a declared server and list its tools.
+  Framing, request/response shaping, the trust rule and the permission model
+  are unit-tested; the live stdio client runs against real servers, not in CI.
 - AI diff review, checkpoints and one-action revert (Phase 5): an agent's
   proposed changes can be reviewed and undone. `veltor-ai` gains a `DiffReview`
   that parses a unified diff into files and hunks, lets each be approved or

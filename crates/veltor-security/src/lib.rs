@@ -12,6 +12,10 @@ use std::sync::OnceLock;
 use keyring::{Entry, Result};
 use regex::Regex;
 
+pub mod scan;
+
+pub use scan::{scan_secrets, SecretFinding, SecretKind};
+
 /// Crate name, exposed for diagnostics and smoke tests.
 pub const CRATE_NAME: &str = "veltor-security";
 

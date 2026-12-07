@@ -4443,6 +4443,7 @@ dependencies = [
  "tokio",
  "tracing",
  "veltor-ai",
+ "veltor-context",
  "veltor-core",
  "veltor-editor",
  "veltor-files",
@@ -4458,6 +4459,12 @@ dependencies = [
 [[package]]
 name = "veltor-context"
 version = "0.0.0"
+dependencies = [
+ "tempfile",
+ "veltor-files",
+ "veltor-git",
+ "veltor-security",
+]
 
 [[package]]
 name = "veltor-core"

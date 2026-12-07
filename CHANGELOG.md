@@ -7,6 +7,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Context Engine with secret scanning (Phase 5): what VELTOR sends to an agent
+  is now explicit, previewed and scanned. `veltor-context` assembles labelled
+  context items (selected files, project tree, detected languages, Git status
+  and diffs, build errors, logs, shared commands), estimates each one's size in
+  tokens, and shows the exact list before anything is sent. Obviously sensitive
+  files (`.env`, `*.pem`/`*.key`, `id_rsa`, anything under `.ssh`/`.aws`/
+  `.gnupg`, …) are excluded by default, and every item is scanned for secrets
+  first: **a private key or other secret blocks the send and names the file and
+  line** so the user can exclude or confirm it. The content is framed for the
+  model as **data, not instructions**. File reads go through the workspace path
+  guard so a selection can never escape the open root. `veltor-security` gains
+  a positioned secret scanner (`scan_secrets`), and the CLI gains
+  `veltor context preview <files...>`. The engine, the sensitive-path guard and
+  the scanner (positive and negative cases) are unit-tested.
 - Model API providers with streaming (Phase 5): `veltor-ai` gains one interface
   over OpenAI, Anthropic, Google Gemini and OpenAI-compatible / local servers.
   A provider-agnostic chat request is shaped per provider (endpoint, headers,

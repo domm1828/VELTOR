@@ -7,6 +7,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Interactive tasks panel in the TUI (issue #64): press `Ctrl+G` then `k` (or
+  the "Focus Tasks" palette command) for an overlay listing in-flight jobs over
+  the `veltor-core` task table. Each terminal session shows as a running task
+  and external launches (`$EDITOR`, the Git tool) show as finished tasks with
+  their exit status. `↑`/`↓` select, `c` cancels a running task (closing its
+  session), `x` clears finished tasks, and `Esc` closes. The panel header shows
+  the running count; finished-task status never regresses.
 - Interactive monitor panel in the TUI (issue #63): press `Ctrl+G` then `m` (or
   the "Focus Monitor" palette command) for an overlay showing CPU, RAM/swap,
   uptime and load, disks, network, temperatures and the top processes. The

@@ -772,6 +772,7 @@ enum Overlay {
     Git,
     Editor,
     Monitor,
+    Tasks,
 }
 
 /// The interactive TUI: terminal sessions shown as tabs, plus VELTOR's
@@ -792,6 +793,10 @@ struct App {
     editor: Option<Editor>,
     /// The system-monitor state, present while the monitor overlay is open.
     monitor: Option<MonitorPanel>,
+    /// In-flight jobs: terminal sessions (running) and external launches.
+    tasks: veltor_core::TaskTable,
+    /// Selected row in the tasks panel.
+    task_sel: usize,
     /// Configured external Git tool (empty = auto-detect), from the TOML config.
     git_tool_pref: String,
     /// A pending request to suspend the TUI and run a process (name + command).
@@ -842,6 +847,8 @@ impl App {
             git: None,
             editor: None,
             monitor: None,
+            tasks: veltor_core::TaskTable::new(),
+            task_sel: 0,
             git_tool_pref,
             pending_launch: None,
             session_location: SessionLocation::Local,
@@ -870,6 +877,8 @@ impl App {
             self.poll_editor_watch();
             // While the monitor is open, refresh its metrics on its interval.
             self.poll_monitor_refresh();
+            // Keep the task table in step with the live terminal sessions.
+            self.sync_session_tasks();
 
             terminal.draw(|frame| self.draw(frame))?;
 
@@ -910,15 +919,27 @@ impl App {
         name: &str,
         mut command: Command,
     ) -> Result<()> {
+        let task = self
+            .tasks
+            .start(veltor_core::TaskKind::Other, name.to_owned());
         ratatui::restore();
         let status = command.status();
         *terminal = ratatui::init();
         let _ = terminal.clear();
-        self.hint = match status {
+        self.hint = match &status {
             Ok(s) if s.success() => format!("{name} exited"),
             Ok(s) => format!("{name} exited ({s})"),
             Err(err) => format!("failed to launch {name}: {err}"),
         };
+        match status {
+            Ok(s) => {
+                self.tasks.finish(task, s.code().unwrap_or(0));
+            }
+            Err(_) => {
+                self.tasks
+                    .set_status(task, veltor_core::TaskStatus::Failed(None));
+            }
+        }
         self.poll_editor_watch();
         Ok(())
     }
@@ -1012,6 +1033,10 @@ impl App {
                 self.on_monitor_key(key);
                 return Ok(());
             }
+            Overlay::Tasks => {
+                self.on_tasks_key(key);
+                return Ok(());
+            }
             Overlay::None => {}
         }
         match self.router.handle(&key) {
@@ -1092,6 +1117,7 @@ impl App {
             Action::FocusTerminal => self.focus("Terminal"),
             Action::FocusAgents => self.focus("Agents"),
             Action::FocusMonitor => self.open_monitor(),
+            Action::FocusTasks => self.open_tasks(),
         }
         Ok(())
     }
@@ -1125,6 +1151,7 @@ impl App {
             },
             "focus-terminal" => self.focus("Terminal"),
             "focus-monitor" => self.open_monitor(),
+            "focus-tasks" => self.open_tasks(),
             "focus-agents" => self.focus("Agents"),
             _ => {}
         }
@@ -1491,6 +1518,7 @@ impl App {
             Overlay::Explorer => self.draw_explorer(frame, area),
             Overlay::Git => self.draw_git(frame, area),
             Overlay::Monitor => self.draw_monitor(frame, area),
+            Overlay::Tasks => self.draw_tasks(frame, area),
             // Drawn full-screen above (early return); unreachable here.
             Overlay::Editor => {}
             Overlay::None => {}
@@ -1807,6 +1835,144 @@ impl App {
             .style(styles.palette_item)
             .wrap(Wrap { trim: false });
         frame.render_widget(para, inner);
+    }
+
+    /// Open the tasks overlay.
+    fn open_tasks(&mut self) {
+        self.sync_session_tasks();
+        self.task_sel = 0;
+        self.overlay = Overlay::Tasks;
+        self.hint = "↑↓ select · c cancel/close · x clear finished · Esc close".to_owned();
+    }
+
+    /// Keep the task table in step with the live terminal sessions: each
+    /// session is a running `Command` task; when a session is gone its task is
+    /// marked finished. External launches (`Other`) are left untouched here.
+    fn sync_session_tasks(&mut self) {
+        let labels: Vec<String> = self
+            .sessions
+            .labels()
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+
+        let gone: Vec<u64> = self
+            .tasks
+            .list()
+            .iter()
+            .filter(|t| {
+                t.kind == veltor_core::TaskKind::Command
+                    && !t.status.is_finished()
+                    && !labels.contains(&t.label)
+            })
+            .map(|t| t.id)
+            .collect();
+        for id in gone {
+            self.tasks.finish(id, 0);
+        }
+
+        let tracked: std::collections::HashSet<String> = self
+            .tasks
+            .list()
+            .iter()
+            .filter(|t| t.kind == veltor_core::TaskKind::Command && !t.status.is_finished())
+            .map(|t| t.label.clone())
+            .collect();
+        for label in labels {
+            if !tracked.contains(&label) {
+                self.tasks.start(veltor_core::TaskKind::Command, label);
+            }
+        }
+    }
+
+    fn on_tasks_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc => {
+                self.overlay = Overlay::None;
+                self.hint = self.tr.t("hint.default").to_owned();
+            }
+            KeyCode::Up => self.task_sel = self.task_sel.saturating_sub(1),
+            KeyCode::Down => {
+                let len = self.tasks.list().len();
+                if len > 0 {
+                    self.task_sel = (self.task_sel + 1).min(len - 1);
+                }
+            }
+            KeyCode::Char('c') => self.cancel_selected_task(),
+            KeyCode::Char('x') => {
+                self.tasks.prune_finished();
+                let len = self.tasks.list().len();
+                if self.task_sel >= len {
+                    self.task_sel = len.saturating_sub(1);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Cancel the selected task. A running session task also closes its terminal
+    /// session (by label); the reconciliation then leaves the cancelled task as
+    /// final.
+    fn cancel_selected_task(&mut self) {
+        let Some(task) = self.tasks.list().get(self.task_sel).cloned() else {
+            return;
+        };
+        if task.status.is_finished() {
+            return;
+        }
+        self.tasks.cancel(task.id);
+        if task.kind == veltor_core::TaskKind::Command {
+            if let Some(idx) = self.sessions.labels().iter().position(|l| *l == task.label) {
+                self.sessions.focus(idx);
+                if !self.sessions.close_active() {
+                    self.should_quit = true;
+                }
+            }
+        }
+    }
+
+    fn draw_tasks(&self, frame: &mut Frame, area: Rect) {
+        let styles = self.theme.styles();
+        let width = (area.width * 8 / 10).clamp(48.min(area.width), area.width);
+        let height = (area.height * 7 / 10).clamp(10.min(area.height), area.height);
+        let rect = veltor_ui::centered_rect(area, width, height);
+
+        frame.render_widget(Clear, rect);
+        let running = self.tasks.running_count();
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(styles.palette_border)
+            .title(format!(" Tasks · {running} running "));
+        let inner = block.inner(rect);
+        frame.render_widget(block, rect);
+
+        let items: Vec<ListItem> = if self.tasks.is_empty() {
+            vec![ListItem::new("no tasks")]
+        } else {
+            self.tasks
+                .list()
+                .iter()
+                .map(|t| {
+                    let kind = match t.kind {
+                        veltor_core::TaskKind::Command => "term",
+                        veltor_core::TaskKind::Ssh => "ssh",
+                        veltor_core::TaskKind::Agent => "agent",
+                        veltor_core::TaskKind::Docker => "docker",
+                        veltor_core::TaskKind::Other => "proc",
+                    };
+                    ListItem::new(format!("{:<6} {:<11} {}", kind, t.status.label(), t.label))
+                })
+                .collect()
+        };
+        let list = List::new(items)
+            .style(styles.palette_item)
+            .highlight_style(styles.palette_selected.add_modifier(Modifier::BOLD));
+        let mut state = ListState::default();
+        if !self.tasks.is_empty() {
+            let max = self.tasks.list().len().saturating_sub(1);
+            state.select(Some(self.task_sel.min(max)));
+        }
+        frame.render_stateful_widget(list, inner, &mut state);
     }
 
     /// The status-bar hint, annotated with the scrollback offset when scrolled.
@@ -2609,6 +2775,7 @@ fn palette_items() -> Vec<PaletteItem> {
         ),
         PaletteItem::new("focus-terminal", "Focus Terminal"),
         PaletteItem::new("focus-monitor", "Focus Monitor"),
+        PaletteItem::new("focus-tasks", "Focus Tasks"),
         PaletteItem::new("focus-agents", "Focus Agents"),
         PaletteItem::new("help", "Help"),
     ]

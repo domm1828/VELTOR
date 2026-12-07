@@ -8,6 +8,7 @@ repository.workspace = true
 description = "Ratatui views, layout, command palette and input modes."
 
 [dependencies]
+arboard = { version = "3.4.1", default-features = false }
 crossterm = "0.29.0"
 ratatui = "0.30.2"
 vt100 = "0.18.1"

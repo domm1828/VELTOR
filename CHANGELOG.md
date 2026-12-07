@@ -7,6 +7,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Local user copy/paste (issue #57): a `Clipboard` trait in `veltor-ui` with an
+  `arboard`-backed `SystemClipboard` (the OS clipboard) and a `MemoryClipboard`
+  fallback, so the app depends on a trait and a missing clipboard backend
+  degrades gracefully instead of crashing. The TUI enables bracketed paste (a
+  paste arrives as one atomic `Event::Paste`, inserted into the editor, the
+  command palette or the active shell), copies the current editor line
+  (`Ctrl+C`) and pastes from the clipboard (`Ctrl+V`), and copies a selected
+  path from the explorer (`y`). This is unrelated to — and leaves unchanged —
+  the terminal's OSC 52 policy. Covered by ADR 0005 (BSL-1.0 accepted narrowly
+  for `arboard`'s Windows backend).
 - Optional Docker integration and task management (Phase 6): DevOps that never
   assumes Docker is present. `veltor-monitor` detects the `docker` CLI on `PATH`
   and, when present, lists running containers with a **read-only** `docker ps`

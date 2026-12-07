@@ -243,12 +243,17 @@ fn agent_run(rest: &[String]) -> ExitCode {
         return ExitCode::from(1);
     }
 
-    // Inherit the terminal's stdio so the agent is fully interactive.
+    // Inherit the terminal's stdio so the agent is fully interactive. Time the
+    // run so a long session raises a "finished" notification (issue #24).
+    let started = std::time::Instant::now();
     match Command::new(&adapter.program)
         .args(adapter.args_for(&extra))
         .status()
     {
-        Ok(status) => ExitCode::from(status.code().unwrap_or(1) as u8),
+        Ok(status) => {
+            notify_if_long(&format!("agent {}", adapter.name), started.elapsed());
+            ExitCode::from(status.code().unwrap_or(1) as u8)
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             eprintln!("veltor: {} is not installed", adapter.name);
             ExitCode::from(1)
@@ -257,6 +262,16 @@ fn agent_run(rest: &[String]) -> ExitCode {
             eprintln!("veltor: could not start {}: {e}", adapter.name);
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Raise a status-bar notification if a command ran past the notifier's
+/// threshold (issue #24). In the non-interactive CLI the status bar is stderr.
+fn notify_if_long(command: &str, elapsed: std::time::Duration) {
+    use veltor_core::NotificationCenter;
+    let mut center = NotificationCenter::new();
+    if let Some(n) = center.on_command_finished(command, elapsed) {
+        eprintln!("\n🔔 {} — {}", n.title, n.body);
     }
 }
 

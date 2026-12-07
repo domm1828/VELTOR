@@ -55,9 +55,20 @@ use veltor_ui::{
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Build a translator from the `VELTOR_LANG` environment variable (default en).
+/// Build a translator, resolving the language from the `VELTOR_LANG`
+/// environment variable first, then the `language` key in the config file,
+/// then defaulting to English.
 fn i18n() -> I18n {
-    let code = std::env::var("VELTOR_LANG").unwrap_or_default();
+    let code = std::env::var("VELTOR_LANG")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            veltor_storage::Config::default_path()
+                .and_then(|p| veltor_storage::Config::load(&p))
+                .ok()
+                .map(|c| c.language)
+        })
+        .unwrap_or_default();
     I18n::new(Lang::from_code(&code))
 }
 
@@ -96,33 +107,34 @@ fn main() -> ExitCode {
 }
 
 fn print_help() {
-    println!("VELTOR {VERSION} — {}", i18n().t("app.tagline"));
+    let tr = i18n();
+    println!("VELTOR {VERSION} — {}", tr.t("app.tagline"));
     println!();
-    println!("USAGE:");
-    println!("    veltor [COMMAND]");
+    println!("{}", tr.t("help.usage_h"));
+    println!("{}", tr.t("help.usage"));
     println!();
-    println!("COMMANDS:");
-    println!("    tui            Launch the interactive terminal (default)");
-    println!("    doctor         Diagnose the environment (PTY, Git, keyring, SSH, agents)");
-    println!("    agents         List supported CLI agents and whether each is installed");
-    println!("    agent run <id> Launch a CLI agent (claude-code | codex | gemini) and interact");
-    println!("    ai providers   List model API providers and whether a key is stored");
-    println!(
-        "    ai login <p>   Store a provider's API key in the OS keyring (from VELTOR_AI_KEY)"
-    );
-    println!("    ai ask <p> <model> <prompt>  Stream a completion from a provider");
-    println!("    context preview <files...>   Preview AI context (tokens) and scan for secrets");
-    println!("    mcp tools <command> [args...]  Start a declared MCP server and list its tools");
-    println!("    monitor [--sort cpu|mem] [--top N]  Show local CPU/RAM/swap/disk/net/processes");
-    println!("    docker         List running containers (only if Docker is installed)");
+    println!("{}", tr.t("help.commands_h"));
+    for key in [
+        "help.cmd.tui",
+        "help.cmd.doctor",
+        "help.cmd.agents",
+        "help.cmd.agent_run",
+        "help.cmd.ai_providers",
+        "help.cmd.ai_login",
+        "help.cmd.ai_ask",
+        "help.cmd.context",
+        "help.cmd.mcp",
+        "help.cmd.monitor",
+        "help.cmd.docker",
+    ] {
+        println!("{}", tr.t(key));
+    }
     println!();
-    println!("OPTIONS:");
-    println!("    -h, --help     Print this help");
-    println!("    -V, --version  Print the version");
+    println!("{}", tr.t("help.options_h"));
+    println!("{}", tr.t("help.opt.help"));
+    println!("{}", tr.t("help.opt.version"));
     println!();
-    println!("In the TUI, press Ctrl+G for commands: 'p' palette, 'e' file explorer,");
-    println!("'g' git, 'c' new tab, 'n'/'b' next/prev tab, 'x' close tab,");
-    println!("PgUp/PgDn scroll, 'q' quit. Every other key goes to the shell.");
+    println!("{}", tr.t("help.tui"));
 }
 
 /// Run the environment diagnostics. Exit code is 0 unless a check fails.
@@ -792,6 +804,8 @@ struct App {
     /// The local clipboard for user copy/paste (OS-backed when available, else
     /// an in-memory fallback so the feature never crashes).
     clipboard: Box<dyn Clipboard>,
+    /// The translator for user-facing chrome (English or Spanish).
+    tr: I18n,
     should_quit: bool,
 }
 
@@ -814,6 +828,7 @@ impl App {
             label: "shell".to_owned(),
             ..SessionConfig::default()
         })?);
+        let tr = i18n();
         Ok(App {
             sessions,
             router: InputRouter::default(),
@@ -826,10 +841,11 @@ impl App {
             git_tool_pref,
             pending_launch: None,
             session_location: SessionLocation::Local,
-            hint: default_hint(),
+            hint: tr.t("hint.default").to_owned(),
             size: (cols, rows),
             next_tab: 2,
             clipboard: open_clipboard(),
+            tr,
             should_quit: false,
         })
     }
@@ -997,11 +1013,9 @@ impl App {
                 }
             }
             Routed::EnteredCommand => {
-                self.hint =
-                    "p palette · e explorer · g git · c/n/b/x tabs · PgUp/PgDn scroll · q quit · Esc"
-                        .to_owned();
+                self.hint = self.tr.t("hint.command").to_owned();
             }
-            Routed::ExitedCommand => self.hint = default_hint(),
+            Routed::ExitedCommand => self.hint = self.tr.t("hint.default").to_owned(),
             Routed::Fire(action) => self.apply_action(action)?,
         }
         Ok(())
@@ -1011,7 +1025,7 @@ impl App {
         match key.code {
             KeyCode::Esc => {
                 self.overlay = Overlay::None;
-                self.hint = default_hint();
+                self.hint = self.tr.t("hint.default").to_owned();
             }
             KeyCode::Enter => {
                 if let Some(item) = self.palette.selected_item() {
@@ -1033,21 +1047,20 @@ impl App {
             Action::OpenPalette => {
                 self.palette.reset();
                 self.overlay = Overlay::Palette;
-                self.hint = "Type to filter · Enter to run · Esc to close".to_owned();
+                self.hint = self.tr.t("hint.palette").to_owned();
             }
             Action::Help => {
-                self.hint = "Ctrl+G then: p palette · e explorer · g git · c/n/b/x tabs · PgUp/PgDn scroll · q quit"
-                    .to_owned();
+                self.hint = self.tr.t("hint.prefix").to_owned();
             }
             Action::Quit => self.should_quit = true,
             Action::NewSession => self.new_session()?,
             Action::NextSession => {
                 self.sessions.focus_next();
-                self.hint = default_hint();
+                self.hint = self.tr.t("hint.default").to_owned();
             }
             Action::PrevSession => {
                 self.sessions.focus_prev();
-                self.hint = default_hint();
+                self.hint = self.tr.t("hint.default").to_owned();
             }
             Action::CloseSession => {
                 if !self.sessions.close_active() {
@@ -1118,7 +1131,7 @@ impl App {
             ..SessionConfig::default()
         })?;
         self.sessions.open(session);
-        self.hint = default_hint();
+        self.hint = self.tr.t("hint.default").to_owned();
         Ok(())
     }
 
@@ -1160,7 +1173,7 @@ impl App {
                 } else {
                     Overlay::None
                 };
-                self.hint = default_hint();
+                self.hint = self.tr.t("hint.default").to_owned();
             }
             KeyCode::Up => {
                 if let Some(explorer) = self.explorer.as_mut() {
@@ -1229,7 +1242,7 @@ impl App {
             Ok(()) => {
                 self.explorer = None;
                 self.overlay = Overlay::Editor;
-                self.hint = default_hint();
+                self.hint = self.tr.t("hint.default").to_owned();
             }
             Err(err) => self.hint = format!("Editor: {err}"),
         }
@@ -1248,7 +1261,7 @@ impl App {
     fn close_editor(&mut self) {
         self.editor = None;
         self.overlay = Overlay::None;
-        self.hint = default_hint();
+        self.hint = self.tr.t("hint.default").to_owned();
     }
 
     fn on_editor_key(&mut self, key: KeyEvent) {
@@ -1378,7 +1391,7 @@ impl App {
             KeyCode::Esc => {
                 self.overlay = Overlay::None;
                 self.git = None;
-                self.hint = default_hint();
+                self.hint = self.tr.t("hint.default").to_owned();
             }
             KeyCode::Up => {
                 if let Some(panel) = self.git.as_mut() {
@@ -2272,10 +2285,6 @@ fn discover_repo_root() -> Option<PathBuf> {
     let cwd = std::env::current_dir().ok()?;
     let repo = Repo::discover(&cwd).ok()?;
     repo.workdir().map(Path::to_path_buf)
-}
-
-fn default_hint() -> String {
-    "Ctrl+G for commands".to_owned()
 }
 
 /// The commands offered by the palette. Each `id` is handled in

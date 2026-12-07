@@ -12,9 +12,10 @@
 > terminal: a single text UI (TUI) to supervise and drive AI agents,
 > terminals and servers — local and remote — without leaving the console.
 
-> ⚠️ **Pre-alpha.** The project is being built phase by phase. This repository
-> currently contains the workspace scaffolding and governance only; features
-> land per the [roadmap](docs/roadmap.md).
+> ⚠️ **Pre-alpha.** The project is being built phase by phase; features land per
+> the [roadmap](docs/roadmap.md). The core TUI, terminal, file explorer, editor,
+> Git, SSH, monitor, AI engine/MCP and packaging are in place; APIs may still
+> change before 1.0 (see [versioning](docs/versioning.md)).
 
 ## What it brings together
 
@@ -53,6 +54,17 @@ cd VELTOR
 cargo build --workspace
 cargo run -p veltor-cli
 ```
+
+## Documentation
+
+The public documentation is published as a book:
+**<https://domm1828.github.io/VELTOR/>** (built from [`docs/book`](docs/book)).
+In the repository: [architecture](docs/architecture.md),
+[security & privacy](docs/security.md), [versioning](docs/versioning.md),
+[releasing](docs/releasing.md) and the [ADRs](docs/decisions).
+
+The interface is available in **English** and **Spanish** — set `VELTOR_LANG`
+(`en`/`es`) or the `language` key in the config file.
 
 ## Repository layout
 

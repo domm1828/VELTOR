@@ -1,0 +1,12 @@
+[book]
+title = "VELTOR"
+authors = ["The VELTOR contributors"]
+description = "A Developer Operating Environment for the terminal."
+language = "en"
+src = "src"
+
+[output.html]
+default-theme = "navy"
+preferred-dark-theme = "navy"
+git-repository-url = "https://github.com/domm1828/VELTOR"
+edit-url-template = "https://github.com/domm1828/VELTOR/edit/develop/docs/book/{path}"

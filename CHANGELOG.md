@@ -7,6 +7,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Public documentation and Spanish UI (Phase 7, issue #28): an mdBook under
+  `docs/book` (introduction, user guide, architecture, security, versioning,
+  roadmap, ADRs) built on every PR and deployed to GitHub Pages from `master`;
+  a `docs/security.md` section detailing exactly what data reaches each AI
+  provider; and the user-facing interface translated to Spanish — the CLI help
+  and the TUI chrome (hints, command/palette modes) now resolve through the
+  i18n catalog, with the language chosen by `VELTOR_LANG` or the `language`
+  config key (English default, Spanish available).
 - Security CI and versioning policy (Phase 7, issue #29): `security.yml` now runs
   the acyclic crate-dependency-graph check alongside `cargo-audit` and
   `cargo-deny` (moved out of `ci.yml`, same check name). A `docs/versioning.md`

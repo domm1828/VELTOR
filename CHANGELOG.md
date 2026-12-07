@@ -7,6 +7,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Security CI and versioning policy (Phase 7, issue #29): `security.yml` now runs
+  the acyclic crate-dependency-graph check alongside `cargo-audit` and
+  `cargo-deny` (moved out of `ci.yml`, same check name). A `docs/versioning.md`
+  documents the SemVer, MSRV and support policy, and `docs/security.md` gains a
+  supply-chain section recording the audit posture — an external audit remains a
+  pre-1.0 exit criterion and is not yet performed.
 - Packaging and releases (Phase 7, issue #27): a tag-triggered release pipeline
   configured by cargo-dist metadata (`[workspace.metadata.dist]`). It builds the
   native targets (Linux/Windows x86_64, macOS Intel + Apple Silicon), packages

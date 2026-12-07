@@ -17,6 +17,9 @@
 //!   `client`): one interface over OpenAI, Anthropic, Gemini and
 //!   OpenAI-compatible/local servers, with streaming, keys in the OS keyring
 //!   (never in config), per-session token/cost accounting, and capped retries.
+//! - **Change control** (`diff`, `checkpoint`): review a proposed diff by file
+//!   or by hunk, take a checkpoint before applying so the whole change reverts
+//!   in one action, and refuse writes outside the workspace.
 //!
 //! Network/process-facing code (spawning agents, live model APIs) is exercised
 //! against real tools and servers rather than in CI; its pure logic — adapters,
@@ -24,8 +27,10 @@
 
 pub mod adapter;
 pub mod approval;
+pub mod checkpoint;
 pub mod client;
 pub mod credentials;
+pub mod diff;
 pub mod error;
 pub mod panel;
 pub mod provider;
@@ -38,8 +43,12 @@ pub use adapter::{detect_with, program_on_path, AgentAdapter, AgentKind};
 pub use approval::{
     AgentAction, ApprovalDecision, ApprovalQueue, ApprovalRequest, Resolution, Risk, Submit,
 };
+pub use checkpoint::{
+    choose_checkpoint, guard_write, is_within_workspace, Checkpoint, CheckpointKind, RevertPlan,
+};
 pub use client::ApiClient;
 pub use credentials::{api_key, delete_api_key, has_api_key, store_api_key};
+pub use diff::{DiffReview, FileDiff, Hunk};
 pub use error::{AgentError, AgentResult};
 pub use panel::{AgentPanel, AgentUsage, PanelEntry};
 pub use provider::{

@@ -7,6 +7,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Model API providers with streaming (Phase 5): `veltor-ai` gains one interface
+  over OpenAI, Anthropic, Google Gemini and OpenAI-compatible / local servers.
+  A provider-agnostic chat request is shaped per provider (endpoint, headers,
+  JSON body); responses are decoded from server-sent events into text deltas and
+  token counts. **API keys live in the OS keyring, never in the TOML config.**
+  Per-session token and cost accounting uses a small per-model price table and
+  reports cost as unavailable (not zero) for unknown models. Transient failures
+  (429/5xx, connection errors) retry with capped exponential backoff; other 4xx
+  do not. The CLI gains `veltor ai providers` (which providers have a stored
+  key), `veltor ai login <provider>` (store a key read once from `VELTOR_AI_KEY`
+  into the keyring), and `veltor ai ask <provider> <model> <prompt>` (stream a
+  completion and print the token/cost summary). Request building, SSE decoding,
+  cost math, retry curves and keyring coordinates are unit-tested; the live HTTP
+  client is exercised against real providers rather than in CI.
 - Agent panel and unified approval queue (Phase 5): one place to supervise every
   agent and one queue for all of their permission requests. `veltor-ai` gains an
   `AgentPanel` that registers local and remote sessions and tracks each one's

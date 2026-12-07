@@ -13,6 +13,14 @@ pub enum AgentError {
     Spawn(std::io::Error),
     /// An I/O error while talking to a running agent.
     Io(std::io::Error),
+    /// A transport/HTTP error talking to a model provider.
+    Http(String),
+    /// The provider returned an error response.
+    Api { status: u16, message: String },
+    /// A provider is misconfigured (missing key, no base URL, etc.).
+    Config(String),
+    /// The OS keyring could not store or read a credential.
+    Keyring(String),
 }
 
 impl fmt::Display for AgentError {
@@ -26,6 +34,12 @@ impl fmt::Display for AgentError {
             }
             AgentError::Spawn(e) => write!(f, "could not start agent: {e}"),
             AgentError::Io(e) => write!(f, "agent I/O error: {e}"),
+            AgentError::Http(e) => write!(f, "provider transport error: {e}"),
+            AgentError::Api { status, message } => {
+                write!(f, "provider returned {status}: {message}")
+            }
+            AgentError::Config(e) => write!(f, "provider misconfigured: {e}"),
+            AgentError::Keyring(e) => write!(f, "keyring error: {e}"),
         }
     }
 }
@@ -34,7 +48,11 @@ impl std::error::Error for AgentError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             AgentError::Spawn(e) | AgentError::Io(e) => Some(e),
-            AgentError::NotInstalled(_) => None,
+            AgentError::NotInstalled(_)
+            | AgentError::Http(_)
+            | AgentError::Api { .. }
+            | AgentError::Config(_)
+            | AgentError::Keyring(_) => None,
         }
     }
 }

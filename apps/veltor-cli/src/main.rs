@@ -72,6 +72,7 @@ fn main() -> ExitCode {
         Some("doctor") => doctor(),
         Some("agents") => agents_list(),
         Some("agent") => agent_run(&args[1..]),
+        Some("ai") => ai_cmd(&args[1..]),
         Some("tui") | None => match run_tui() {
             Ok(code) => code,
             Err(err) => {
@@ -98,6 +99,11 @@ fn print_help() {
     println!("    doctor         Diagnose the environment (PTY, Git, keyring, SSH, agents)");
     println!("    agents         List supported CLI agents and whether each is installed");
     println!("    agent run <id> Launch a CLI agent (claude-code | codex | gemini) and interact");
+    println!("    ai providers   List model API providers and whether a key is stored");
+    println!(
+        "    ai login <p>   Store a provider's API key in the OS keyring (from VELTOR_AI_KEY)"
+    );
+    println!("    ai ask <p> <model> <prompt>  Stream a completion from a provider");
     println!();
     println!("OPTIONS:");
     println!("    -h, --help     Print this help");
@@ -243,6 +249,148 @@ fn agent_run(rest: &[String]) -> ExitCode {
         }
         Err(e) => {
             eprintln!("veltor: could not start {}: {e}", adapter.name);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Map a provider argument to its kind, accepting the common aliases.
+fn provider_kind(arg: &str) -> Option<veltor_ai::ProviderKind> {
+    use veltor_ai::ProviderKind;
+    match arg {
+        "openai" => Some(ProviderKind::OpenAi),
+        "anthropic" | "claude" => Some(ProviderKind::Anthropic),
+        "gemini" | "google" => Some(ProviderKind::Gemini),
+        "local" => Some(ProviderKind::Local),
+        "compatible" | "openai-compatible" => Some(ProviderKind::OpenAiCompatible),
+        _ => None,
+    }
+}
+
+/// `veltor ai ...` — model API providers (issue #19).
+fn ai_cmd(rest: &[String]) -> ExitCode {
+    use veltor_ai::ProviderKind;
+
+    match rest.first().map(String::as_str) {
+        Some("providers") => {
+            println!("VELTOR {VERSION} — model API providers");
+            println!();
+            for kind in [
+                ProviderKind::OpenAi,
+                ProviderKind::Anthropic,
+                ProviderKind::Gemini,
+            ] {
+                let mark = if veltor_ai::has_api_key(kind) {
+                    "[ key ]"
+                } else {
+                    "[  -  ]"
+                };
+                println!("  {mark} {}", kind.id());
+            }
+            println!();
+            println!("Store a key with:  VELTOR_AI_KEY=... veltor ai login <provider>");
+            ExitCode::SUCCESS
+        }
+        Some("login") => {
+            let Some(kind) = rest.get(1).and_then(|p| provider_kind(p)) else {
+                eprintln!("usage: VELTOR_AI_KEY=... veltor ai login <openai|anthropic|gemini>");
+                return ExitCode::from(2);
+            };
+            let key = match env::var("VELTOR_AI_KEY") {
+                Ok(k) if !k.trim().is_empty() => k,
+                _ => {
+                    eprintln!(
+                        "veltor: set the key in the VELTOR_AI_KEY environment variable first \
+                         (it is read once and stored in the OS keyring, never printed or logged)"
+                    );
+                    return ExitCode::from(2);
+                }
+            };
+            match veltor_ai::store_api_key(kind, &key) {
+                Ok(()) => {
+                    println!("Stored a key for {} in the OS keyring.", kind.id());
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("veltor: could not store the key: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Some("ask") => ai_ask(&rest[1..]),
+        _ => {
+            eprintln!("usage: veltor ai <providers|login|ask>");
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// `veltor ai ask <provider> <model> <prompt...>` — stream one completion.
+/// Network-facing: needs a stored key and connectivity (issue #19).
+fn ai_ask(args: &[String]) -> ExitCode {
+    use std::io::Write as _;
+
+    use veltor_ai::{ApiClient, ChatMessage, ChatRequest, ProviderConfig};
+
+    if args.len() < 3 {
+        eprintln!("usage: veltor ai ask <provider> <model> <prompt...>");
+        return ExitCode::from(2);
+    }
+    let Some(kind) = provider_kind(&args[0]) else {
+        eprintln!("veltor: unknown provider '{}'", args[0]);
+        return ExitCode::from(2);
+    };
+    let model = args[1].clone();
+    let prompt = args[2..].join(" ");
+
+    let key = match veltor_ai::api_key(kind) {
+        Ok(k) => k,
+        Err(_) => {
+            eprintln!(
+                "veltor: no key stored for {}. Run: VELTOR_AI_KEY=... veltor ai login {}",
+                kind.id(),
+                kind.id()
+            );
+            return ExitCode::from(1);
+        }
+    };
+
+    let Some(config) = ProviderConfig::with_defaults(kind, model) else {
+        eprintln!(
+            "veltor: {} needs an explicit base URL (not supported from the CLI)",
+            kind.id()
+        );
+        return ExitCode::from(2);
+    };
+    let request = ChatRequest::new(vec![ChatMessage::user(prompt)]);
+
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("veltor: could not start async runtime: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let result = runtime.block_on(async {
+        let client = ApiClient::new()?;
+        let usage = client
+            .stream_chat(&config, &request, &key, |delta| {
+                print!("{delta}");
+                let _ = std::io::stdout().flush();
+            })
+            .await?;
+        Ok::<_, veltor_ai::AgentError>(usage)
+    });
+
+    println!();
+    match result {
+        Ok(usage) => {
+            eprintln!("— {}", usage.summary());
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("veltor: {e}");
             ExitCode::FAILURE
         }
     }

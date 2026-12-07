@@ -7,6 +7,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Interactive monitor panel in the TUI (issue #63): press `Ctrl+G` then `m` (or
+  the "Focus Monitor" palette command) for an overlay showing CPU, RAM/swap,
+  uptime and load, disks, network, temperatures and the top processes. The
+  refresh interval is adjustable (`+`/`-`), it can be paused (`p`/space) or
+  refreshed on demand (`r`), processes sort by CPU or memory (`s`), and the row
+  count is adjustable (`↑`/`↓`). Unavailable values read "no disponible". Built
+  on the existing `veltor-monitor` engine; refresh is driven from the run loop
+  so drawing stays read-only.
 - Public documentation and Spanish UI (Phase 7, issue #28): an mdBook under
   `docs/book` (introduction, user guide, architecture, security, versioning,
   roadmap, ADRs) built on every PR and deployed to GitHub Pages from `master`;

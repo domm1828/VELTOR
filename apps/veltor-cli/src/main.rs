@@ -771,6 +771,7 @@ enum Overlay {
     Explorer,
     Git,
     Editor,
+    Monitor,
 }
 
 /// The interactive TUI: terminal sessions shown as tabs, plus VELTOR's
@@ -789,6 +790,8 @@ struct App {
     git: Option<GitPanel>,
     /// The editor state, present while the editor overlay is open.
     editor: Option<Editor>,
+    /// The system-monitor state, present while the monitor overlay is open.
+    monitor: Option<MonitorPanel>,
     /// Configured external Git tool (empty = auto-detect), from the TOML config.
     git_tool_pref: String,
     /// A pending request to suspend the TUI and run a process (name + command).
@@ -838,6 +841,7 @@ impl App {
             explorer: None,
             git: None,
             editor: None,
+            monitor: None,
             git_tool_pref,
             pending_launch: None,
             session_location: SessionLocation::Local,
@@ -864,6 +868,8 @@ impl App {
 
             // While the editor is open, surface external changes to the file.
             self.poll_editor_watch();
+            // While the monitor is open, refresh its metrics on its interval.
+            self.poll_monitor_refresh();
 
             terminal.draw(|frame| self.draw(frame))?;
 
@@ -1002,6 +1008,10 @@ impl App {
                 self.on_editor_key(key);
                 return Ok(());
             }
+            Overlay::Monitor => {
+                self.on_monitor_key(key);
+                return Ok(());
+            }
             Overlay::None => {}
         }
         match self.router.handle(&key) {
@@ -1081,7 +1091,7 @@ impl App {
             Action::FocusGit => self.open_git(),
             Action::FocusTerminal => self.focus("Terminal"),
             Action::FocusAgents => self.focus("Agents"),
-            Action::FocusMonitor => self.focus("Monitor"),
+            Action::FocusMonitor => self.open_monitor(),
         }
         Ok(())
     }
@@ -1114,7 +1124,7 @@ impl App {
                 None => self.hint = "Not inside a Git repository".to_owned(),
             },
             "focus-terminal" => self.focus("Terminal"),
-            "focus-monitor" => self.focus("Monitor"),
+            "focus-monitor" => self.open_monitor(),
             "focus-agents" => self.focus("Agents"),
             _ => {}
         }
@@ -1480,6 +1490,7 @@ impl App {
             }
             Overlay::Explorer => self.draw_explorer(frame, area),
             Overlay::Git => self.draw_git(frame, area),
+            Overlay::Monitor => self.draw_monitor(frame, area),
             // Drawn full-screen above (early return); unreachable here.
             Overlay::Editor => {}
             Overlay::None => {}
@@ -1703,6 +1714,101 @@ impl App {
         frame.render_widget(para, info_area);
     }
 
+    /// Open the system-monitor overlay, taking an initial snapshot.
+    fn open_monitor(&mut self) {
+        self.monitor = Some(MonitorPanel::open());
+        self.overlay = Overlay::Monitor;
+        self.hint =
+            "↑↓ top · s sort cpu/mem · p pause · +/- interval · r refresh · Esc close".to_owned();
+    }
+
+    /// Refresh the monitor's metrics when its interval elapses (driven from the
+    /// run loop so the draw stays read-only). Sampling CPU briefly blocks, so it
+    /// only runs when the overlay is open and not paused.
+    fn poll_monitor_refresh(&mut self) {
+        if self.overlay != Overlay::Monitor {
+            return;
+        }
+        if let Some(panel) = self.monitor.as_mut() {
+            if panel.due() {
+                panel.refresh();
+            }
+        }
+    }
+
+    fn on_monitor_key(&mut self, key: KeyEvent) {
+        if self.monitor.is_none() {
+            self.overlay = Overlay::None;
+            return;
+        }
+        match key.code {
+            KeyCode::Esc => {
+                self.overlay = Overlay::None;
+                self.monitor = None;
+                self.hint = self.tr.t("hint.default").to_owned();
+            }
+            KeyCode::Char('s') => {
+                if let Some(p) = self.monitor.as_mut() {
+                    p.toggle_sort();
+                }
+            }
+            KeyCode::Char('p') | KeyCode::Char(' ') => {
+                if let Some(p) = self.monitor.as_mut() {
+                    p.toggle_pause();
+                }
+            }
+            KeyCode::Char('r') => {
+                if let Some(p) = self.monitor.as_mut() {
+                    p.refresh();
+                }
+            }
+            KeyCode::Char('+') | KeyCode::Char('=') => {
+                if let Some(p) = self.monitor.as_mut() {
+                    p.slower();
+                }
+            }
+            KeyCode::Char('-') => {
+                if let Some(p) = self.monitor.as_mut() {
+                    p.faster();
+                }
+            }
+            KeyCode::Up => {
+                if let Some(p) = self.monitor.as_mut() {
+                    p.fewer_rows();
+                }
+            }
+            KeyCode::Down => {
+                if let Some(p) = self.monitor.as_mut() {
+                    p.more_rows();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn draw_monitor(&self, frame: &mut Frame, area: Rect) {
+        let Some(panel) = self.monitor.as_ref() else {
+            return;
+        };
+        let styles = self.theme.styles();
+        let width = (area.width * 9 / 10).clamp(56.min(area.width), area.width);
+        let height = (area.height * 9 / 10).clamp(16.min(area.height), area.height);
+        let rect = veltor_ui::centered_rect(area, width, height);
+
+        frame.render_widget(Clear, rect);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(styles.palette_border)
+            .title(panel.title());
+        let inner = block.inner(rect);
+        frame.render_widget(block, rect);
+
+        let para = Paragraph::new(panel.body())
+            .style(styles.palette_item)
+            .wrap(Wrap { trim: false });
+        frame.render_widget(para, inner);
+    }
+
     /// The status-bar hint, annotated with the scrollback offset when scrolled.
     fn status_hint(&self) -> String {
         match self.sessions.active() {
@@ -1711,6 +1817,196 @@ impl App {
             }
             _ => self.hint.clone(),
         }
+    }
+}
+
+/// The system-monitor overlay state: the latest snapshot plus the refresh
+/// cadence and process sort the user chose. Refreshing re-samples via
+/// `veltor-monitor`; the draw path only reads the stored report.
+struct MonitorPanel {
+    report: veltor_monitor::LocalReport,
+    sort: veltor_monitor::ProcessSort,
+    top: usize,
+    paused: bool,
+    interval: Duration,
+    last_refresh: std::time::Instant,
+}
+
+impl MonitorPanel {
+    fn open() -> MonitorPanel {
+        MonitorPanel {
+            report: veltor_monitor::collect_local(),
+            sort: veltor_monitor::ProcessSort::Cpu,
+            top: 10,
+            paused: false,
+            interval: Duration::from_secs(2),
+            last_refresh: std::time::Instant::now(),
+        }
+    }
+
+    fn refresh(&mut self) {
+        self.report = veltor_monitor::collect_local();
+        self.last_refresh = std::time::Instant::now();
+    }
+
+    fn due(&self) -> bool {
+        !self.paused && self.last_refresh.elapsed() >= self.interval
+    }
+
+    fn toggle_sort(&mut self) {
+        self.sort = match self.sort {
+            veltor_monitor::ProcessSort::Cpu => veltor_monitor::ProcessSort::Memory,
+            veltor_monitor::ProcessSort::Memory => veltor_monitor::ProcessSort::Cpu,
+        };
+    }
+
+    fn toggle_pause(&mut self) {
+        self.paused = !self.paused;
+    }
+
+    fn slower(&mut self) {
+        self.interval = (self.interval + Duration::from_secs(1)).min(Duration::from_secs(30));
+    }
+
+    fn faster(&mut self) {
+        self.interval = self
+            .interval
+            .checked_sub(Duration::from_secs(1))
+            .unwrap_or(Duration::from_secs(1))
+            .max(Duration::from_secs(1));
+    }
+
+    fn fewer_rows(&mut self) {
+        self.top = self.top.saturating_sub(1).max(1);
+    }
+
+    fn more_rows(&mut self) {
+        self.top = (self.top + 1).min(40);
+    }
+
+    fn sort_label(&self) -> &'static str {
+        match self.sort {
+            veltor_monitor::ProcessSort::Cpu => "cpu",
+            veltor_monitor::ProcessSort::Memory => "mem",
+        }
+    }
+
+    fn title(&self) -> String {
+        let state = if self.paused { " · PAUSED" } else { "" };
+        format!(
+            " Monitor · sort {} · every {}s{} ",
+            self.sort_label(),
+            self.interval.as_secs(),
+            state
+        )
+    }
+
+    /// Render the current snapshot as a text body for the overlay. Unavailable
+    /// values read "no disponible" rather than a misleading zero.
+    fn body(&self) -> String {
+        use std::fmt::Write as _;
+
+        use veltor_monitor::{format_bytes, sort_processes};
+
+        let r = &self.report;
+        let mut s = String::new();
+
+        match r.cpu.global_percent {
+            Some(p) => {
+                let _ = writeln!(
+                    s,
+                    "CPU     {p:>5.1}%   ({} cores)",
+                    r.cpu.per_core_percent.len()
+                );
+            }
+            None => {
+                let _ = writeln!(s, "CPU     no disponible");
+            }
+        }
+
+        let m = &r.memory;
+        let _ = writeln!(
+            s,
+            "RAM     {} / {}   (free {})",
+            format_bytes(m.used_bytes),
+            format_bytes(m.total_bytes),
+            format_bytes(m.available_bytes)
+        );
+        if m.swap_total_bytes > 0 {
+            let _ = writeln!(
+                s,
+                "Swap    {} / {}",
+                format_bytes(m.swap_used_bytes),
+                format_bytes(m.swap_total_bytes)
+            );
+        }
+
+        let up = r.load.uptime_secs;
+        let (hours, mins) = (up / 3600, (up % 3600) / 60);
+        let load = match (r.load.load_one, r.load.load_five, r.load.load_fifteen) {
+            (Some(a), Some(b), Some(c)) => format!("{a:.2} {b:.2} {c:.2}"),
+            _ => "no disponible".to_owned(),
+        };
+        let _ = writeln!(s, "Uptime  {hours}h {mins}m   ·  load {load}");
+
+        let _ = writeln!(s, "\nDisks");
+        if r.disks.is_empty() {
+            let _ = writeln!(s, "  (none)");
+        }
+        for d in &r.disks {
+            let _ = writeln!(
+                s,
+                "  {:<18} {} / {}",
+                d.mount_point,
+                format_bytes(d.used_bytes()),
+                format_bytes(d.total_bytes)
+            );
+        }
+
+        let _ = writeln!(s, "\nNetwork (since boot)");
+        if r.networks.is_empty() {
+            let _ = writeln!(s, "  (none)");
+        }
+        for n in r.networks.iter().take(6) {
+            let _ = writeln!(
+                s,
+                "  {:<14} down {}  up {}",
+                n.interface,
+                format_bytes(n.total_received_bytes),
+                format_bytes(n.total_transmitted_bytes)
+            );
+        }
+
+        if !r.temperatures.is_empty() {
+            let _ = writeln!(s, "\nTemperatures");
+            for t in r.temperatures.iter().take(6) {
+                match t.celsius {
+                    Some(c) => {
+                        let _ = writeln!(s, "  {:<18} {c:.0} C", t.label);
+                    }
+                    None => {
+                        let _ = writeln!(s, "  {:<18} no disponible", t.label);
+                    }
+                }
+            }
+        }
+
+        let _ = writeln!(s, "\nTop processes (by {})", self.sort_label());
+        let mut procs = r.processes.clone();
+        sort_processes(&mut procs, self.sort);
+        let _ = writeln!(s, "  {:>7}  {:>5}  {:>10}  NAME", "PID", "CPU%", "MEM");
+        for p in procs.iter().take(self.top) {
+            let _ = writeln!(
+                s,
+                "  {:>7}  {:>5.1}  {:>10}  {}",
+                p.pid,
+                p.cpu_percent,
+                format_bytes(p.memory_bytes),
+                p.name
+            );
+        }
+
+        s
     }
 }
 

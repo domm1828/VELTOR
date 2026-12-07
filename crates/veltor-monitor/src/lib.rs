@@ -7,8 +7,13 @@
 
 use sysinfo::{System, MINIMUM_CPU_UPDATE_INTERVAL};
 
+pub mod local;
 pub mod remote;
 
+pub use local::{
+    collect_local, format_bytes, sort_processes, CpuMetrics, DiskMetrics, LocalReport,
+    MemoryMetrics, NetMetrics, ProcessInfo, ProcessSort, SystemLoad, Temperature,
+};
 pub use remote::{collector_command, parse, RemoteOs, RemoteSample};
 
 /// Crate name, exposed for diagnostics and smoke tests.

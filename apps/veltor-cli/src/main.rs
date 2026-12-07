@@ -75,6 +75,7 @@ fn main() -> ExitCode {
         Some("ai") => ai_cmd(&args[1..]),
         Some("context") => context_cmd(&args[1..]),
         Some("mcp") => mcp_cmd(&args[1..]),
+        Some("monitor") => monitor_cmd(&args[1..]),
         Some("tui") | None => match run_tui() {
             Ok(code) => code,
             Err(err) => {
@@ -108,6 +109,7 @@ fn print_help() {
     println!("    ai ask <p> <model> <prompt>  Stream a completion from a provider");
     println!("    context preview <files...>   Preview AI context (tokens) and scan for secrets");
     println!("    mcp tools <command> [args...]  Start a declared MCP server and list its tools");
+    println!("    monitor [--sort cpu|mem] [--top N]  Show local CPU/RAM/swap/disk/net/processes");
     println!();
     println!("OPTIONS:");
     println!("    -h, --help     Print this help");
@@ -507,6 +509,148 @@ fn mcp_cmd(rest: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// `veltor monitor [--sort cpu|mem] [--top N]` — one-shot local system monitor
+/// (issue #23): CPU (global + per core), RAM/swap, disks, network, a process
+/// list sortable by CPU or memory, uptime/load and temperatures. Unavailable
+/// values are shown as such, never as a fabricated zero.
+fn monitor_cmd(rest: &[String]) -> ExitCode {
+    use veltor_monitor::{collect_local, format_bytes, sort_processes, ProcessSort};
+
+    let mut sort = ProcessSort::Cpu;
+    let mut top = 10usize;
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i].as_str() {
+            "--sort" => {
+                i += 1;
+                match rest.get(i).map(String::as_str) {
+                    Some("cpu") => sort = ProcessSort::Cpu,
+                    Some("mem" | "memory") => sort = ProcessSort::Memory,
+                    _ => {
+                        eprintln!("usage: veltor monitor [--sort cpu|mem] [--top N]");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--top" => {
+                i += 1;
+                match rest.get(i).and_then(|n| n.parse::<usize>().ok()) {
+                    Some(n) if n > 0 => top = n,
+                    _ => {
+                        eprintln!("veltor: --top needs a positive number");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            other => {
+                eprintln!("veltor: unknown option '{other}'");
+                return ExitCode::from(2);
+            }
+        }
+        i += 1;
+    }
+
+    let fmt_opt_pct = |v: Option<f32>| match v {
+        Some(p) => format!("{p:.1}%"),
+        None => "no disponible".to_owned(),
+    };
+
+    let mut report = collect_local();
+    println!("veltor monitor — local system\n");
+
+    println!(
+        "CPU: {}  ({} cores)",
+        fmt_opt_pct(report.cpu.global_percent),
+        report.cpu.per_core_percent.len()
+    );
+    let m = &report.memory;
+    println!(
+        "RAM: {} / {} used ({} available)",
+        format_bytes(m.used_bytes),
+        format_bytes(m.total_bytes),
+        format_bytes(m.available_bytes)
+    );
+    if m.swap_total_bytes > 0 {
+        println!(
+            "Swap: {} / {} used",
+            format_bytes(m.swap_used_bytes),
+            format_bytes(m.swap_total_bytes)
+        );
+    } else {
+        println!("Swap: no disponible");
+    }
+
+    let load = &report.load;
+    let fmt_load = |v: Option<f64>| match v {
+        Some(x) => format!("{x:.2}"),
+        None => "no disponible".to_owned(),
+    };
+    println!(
+        "Uptime: {}s   Load: {} / {} / {}",
+        load.uptime_secs,
+        fmt_load(load.load_one),
+        fmt_load(load.load_five),
+        fmt_load(load.load_fifteen)
+    );
+
+    if report.disks.is_empty() {
+        println!("\nDisks: no disponible");
+    } else {
+        println!("\nDisks:");
+        for d in &report.disks {
+            println!(
+                "  {:<16} {} free of {} ({})",
+                d.mount_point,
+                format_bytes(d.available_bytes),
+                format_bytes(d.total_bytes),
+                d.file_system
+            );
+        }
+    }
+
+    if !report.networks.is_empty() {
+        println!("\nNetwork (since boot):");
+        for n in &report.networks {
+            println!(
+                "  {:<16} ↓ {}  ↑ {}",
+                n.interface,
+                format_bytes(n.total_received_bytes),
+                format_bytes(n.total_transmitted_bytes)
+            );
+        }
+    }
+
+    if !report.temperatures.is_empty() {
+        println!("\nTemperatures:");
+        for t in &report.temperatures {
+            match t.celsius {
+                Some(c) => println!("  {:<24} {c:.1} °C", t.label),
+                None => println!("  {:<24} no disponible", t.label),
+            }
+        }
+    }
+
+    let sort_label = match sort {
+        ProcessSort::Cpu => "CPU",
+        ProcessSort::Memory => "memory",
+    };
+    sort_processes(&mut report.processes, sort);
+    println!("\nTop {top} processes by {sort_label}:");
+    println!("      PID    CPU%         MEM  USER         NAME");
+    for p in report.processes.iter().take(top) {
+        println!(
+            "  {:>7}  {:>5.1}  {:>10}  {:<12} {}",
+            p.pid,
+            p.cpu_percent,
+            format_bytes(p.memory_bytes),
+            p.user.as_deref().unwrap_or("?"),
+            p.name
+        );
+    }
+
+    ExitCode::SUCCESS
 }
 
 /// Set up the terminal, run the event loop, and restore on exit.

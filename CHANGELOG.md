@@ -7,6 +7,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Agent panel and unified approval queue (Phase 5): one place to supervise every
+  agent and one queue for all of their permission requests. `veltor-ai` gains an
+  `AgentPanel` that registers local and remote sessions and tracks each one's
+  state (starting/running/waiting/finished/error), working directory and
+  reported usage (tokens/cost shown only when the provider reports them), with
+  immediate cancellation. Every agent's permission requests land in a single
+  `ApprovalQueue`: each entry names the agent, the command or file affected and
+  an estimated risk, and the operator can approve (remembering the grant so an
+  identical request is not asked again), approve just once, or reject;
+  cancelling an agent clears its pending requests. The panel and queue are pure
+  and fully unit-tested; wiring them into the live TUI panel is a follow-up.
 - CLI agents as managed processes (Phase 5): the AI engine (`veltor-ai`) can run
   the agents the user already installed — Claude Code, the OpenAI Codex CLI and
   the Gemini CLI, plus a custom adapter profile for any other — as independent

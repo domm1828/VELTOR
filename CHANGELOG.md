@@ -7,6 +7,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Remote logs with filters and notifications (Phase 6): observability and
+  attention without watching the screen. `veltor-ssh` gains a remote log reader
+  that builds a **read-only** `tail`/`journalctl` command over the existing SSH
+  session (nothing installed, nothing left running) and a local `LogFilter` by
+  minimum level and/or substring. `veltor-core` gains a `NotificationCenter`
+  that raises a notification when **a command runs past a configurable duration
+  threshold** or when **an agent finishes or is waiting for approval**, routed
+  to the in-app status bar and, optionally, an OS notification; an agent waiting
+  for approval is marked critical. `veltor agent run` now raises a finished
+  notification when the session runs long. The log-command builder, the filter,
+  the threshold logic and the notification routing are unit-tested; streaming
+  the live remote log and delivering an OS toast are a follow-up.
 - Full local system monitor (Phase 6): `veltor-monitor` extends the CPU/memory
   spike to the whole picture — per-core CPU, memory and swap, disks and
   partitions, network traffic, a process list **sortable by CPU or memory**

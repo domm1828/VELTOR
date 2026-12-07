@@ -4450,6 +4450,7 @@ dependencies = [
  "veltor-git",
  "veltor-i18n",
  "veltor-mcp",
+ "veltor-monitor",
  "veltor-security",
  "veltor-ssh",
  "veltor-storage",

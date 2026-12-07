@@ -7,6 +7,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Full local system monitor (Phase 6): `veltor-monitor` extends the CPU/memory
+  spike to the whole picture — per-core CPU, memory and swap, disks and
+  partitions, network traffic, a process list **sortable by CPU or memory**
+  (PID, user, usage), uptime and load average, and temperatures when the
+  hardware exposes them. A value a platform does not provide (e.g. load average
+  on Windows) is reported as **"no disponible", never a fabricated zero**. The
+  CLI gains `veltor monitor [--sort cpu|mem] [--top N]`. Process sorting,
+  portable load average and byte formatting are unit-tested; collection is
+  plausibility-tested against real hardware; the interactive TUI monitor panel
+  with a configurable refresh interval is a follow-up.
 - MCP integration with explicit servers and per-tool permissions (Phase 5):
   `veltor-mcp` connects to declared Model Context Protocol servers over stdio
   (newline-delimited JSON-RPC: `initialize`, `tools/list`, `tools/call`), lists

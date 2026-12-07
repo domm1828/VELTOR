@@ -7,6 +7,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Shell-profile picker and a `+` tab affordance in the TUI (issue #77): the tab
+  bar now shows a `+` for opening another tab, and the "New tab (choose shell…)"
+  palette command opens a picker of the detected shells (PowerShell, Windows
+  PowerShell, Command Prompt, WSL and Git Bash on Windows; the login shell plus
+  bash/zsh/fish on Unix) to open a tab with the chosen one. Added
+  `ShellProfile`, `detect_profiles`/`detect_profiles_with` and `program_on_path`
+  to `veltor-terminal`.
 - Status-bar context in the TUI (issue #75): the bottom bar now shows the
   working directory (home shortened to `~`) and, inside a Git repository, the
   current branch with a `*` when the tree is dirty, refreshed on a timer. It sits

@@ -7,6 +7,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- AI diff review, checkpoints and one-action revert (Phase 5): an agent's
+  proposed changes can be reviewed and undone. `veltor-ai` gains a `DiffReview`
+  that parses a unified diff into files and hunks, lets each be approved or
+  rejected **per file or per hunk** (everything starts unapproved), and
+  reassembles a patch from only what was approved. Before applying, a checkpoint
+  is chosen — a tagged `git stash` (or auxiliary-branch commit) inside a Git
+  repo, a file copy otherwise — so the whole change reverts in **one action**
+  (the restore plan is modelled here; the stash/commit/copy is executed by the
+  CLI, which keeps `veltor-ai` off `veltor-git` per ADR 0004). A write-boundary
+  guard refuses any agent write that resolves outside the workspace. The diff
+  parser/selection, checkpoint selection and revert plan, and the boundary check
+  are unit-tested; the interactive diff UI and live Git checkpointing are a
+  follow-up.
 - Context Engine with secret scanning (Phase 5): what VELTOR sends to an agent
   is now explicit, previewed and scanned. `veltor-context` assembles labelled
   context items (selected files, project tree, detected languages, Git status

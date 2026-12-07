@@ -3497,6 +3497,7 @@ dependencies = [
  "libc",
  "mio 1.2.5",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",
@@ -3781,6 +3782,10 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 [[package]]
 name = "veltor-ai"
 version = "0.0.0"
+dependencies = [
+ "serde",
+ "tokio",
+]
 
 [[package]]
 name = "veltor-cli"
@@ -3790,6 +3795,7 @@ dependencies = [
  "crossterm",
  "ratatui",
  "tracing",
+ "veltor-ai",
  "veltor-core",
  "veltor-editor",
  "veltor-files",

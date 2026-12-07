@@ -7,6 +7,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- CLI agents as managed processes (Phase 5): the AI engine (`veltor-ai`) can run
+  the agents the user already installed — Claude Code, the OpenAI Codex CLI and
+  the Gemini CLI, plus a custom adapter profile for any other — as independent
+  processes, **keeping each tool's own behaviour** (no shared protocol is
+  assumed). An adapter resolves its program on `PATH` (honouring `PATHEXT` on
+  Windows) so a missing agent is reported cleanly instead of crashing; a session
+  is a small lifecycle state machine (starting → running → waiting → finished/
+  error) that the panel will render, and local and remote sessions are tracked
+  the same way. The CLI gains `veltor agents` (lists each supported agent and
+  whether it is installed) and `veltor agent run <id>` (launches an agent and
+  hands it the terminal to interact with; anything after `--` is passed
+  through). Adapters and the session state machine are unit-tested, including
+  that spawning a missing program maps to "not installed"; driving a live agent
+  process is exercised against installed tools, not in CI.
 - Remote system monitor (Phase 4): server CPU and memory without installing
   anything. `veltor-monitor` gains a per-OS, read-only collector: one one-shot
   command (Linux `/proc` + two `/proc/stat` samples; macOS `sysctl`/`vm_stat`/

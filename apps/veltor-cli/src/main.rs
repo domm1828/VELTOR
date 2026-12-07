@@ -773,6 +773,14 @@ enum Overlay {
     Editor,
     Monitor,
     Tasks,
+    Agents,
+}
+
+/// Which pane of the agents overlay has the keyboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AgentsPane {
+    Sessions,
+    Approvals,
 }
 
 /// The interactive TUI: terminal sessions shown as tabs, plus VELTOR's
@@ -797,6 +805,20 @@ struct App {
     tasks: veltor_core::TaskTable,
     /// Selected row in the tasks panel.
     task_sel: usize,
+    /// Supervised AI agent sessions.
+    agents: veltor_ai::AgentPanel,
+    /// The unified approval queue across all agents.
+    approvals: veltor_ai::ApprovalQueue,
+    /// Agent-launch commands held until their approval request is decided, keyed
+    /// by the stable per-adapter approval id and carrying the panel session id.
+    held_agent_cmds:
+        std::collections::HashMap<veltor_ai::SessionId, (veltor_ai::SessionId, String, Command)>,
+    /// An approved agent launch waiting for the run loop to suspend the TUI.
+    pending_agent_launch: Option<(veltor_ai::SessionId, String, Command)>,
+    /// Selections and focused pane in the agents overlay.
+    agent_sel: usize,
+    approval_sel: usize,
+    agents_pane: AgentsPane,
     /// Configured external Git tool (empty = auto-detect), from the TOML config.
     git_tool_pref: String,
     /// A pending request to suspend the TUI and run a process (name + command).
@@ -849,6 +871,13 @@ impl App {
             monitor: None,
             tasks: veltor_core::TaskTable::new(),
             task_sel: 0,
+            agents: veltor_ai::AgentPanel::new(),
+            approvals: veltor_ai::ApprovalQueue::new(),
+            held_agent_cmds: std::collections::HashMap::new(),
+            pending_agent_launch: None,
+            agent_sel: 0,
+            approval_sel: 0,
+            agents_pane: AgentsPane::Approvals,
             git_tool_pref,
             pending_launch: None,
             session_location: SessionLocation::Local,
@@ -899,7 +928,12 @@ impl App {
             // A requested external process runs with the TUI suspended, now that
             // the terminal is not borrowed by the draw/event calls above.
             if let Some((name, command)) = self.pending_launch.take() {
-                self.launch_external(terminal, &name, command)?;
+                self.launch_external(terminal, &name, command, None)?;
+            }
+            // An approved agent launch runs the same way, tied to its session.
+            if let Some((sid, name, command)) = self.pending_agent_launch.take() {
+                self.agents.set_status(sid, veltor_ai::AgentStatus::Running);
+                self.launch_external(terminal, &name, command, Some(sid))?;
             }
 
             if self.should_quit {
@@ -918,6 +952,7 @@ impl App {
         terminal: &mut DefaultTerminal,
         name: &str,
         mut command: Command,
+        agent: Option<veltor_ai::SessionId>,
     ) -> Result<()> {
         let task = self
             .tasks
@@ -933,11 +968,20 @@ impl App {
         };
         match status {
             Ok(s) => {
-                self.tasks.finish(task, s.code().unwrap_or(0));
+                let code = s.code().unwrap_or(0);
+                self.tasks.finish(task, code);
+                if let Some(id) = agent {
+                    self.agents
+                        .set_status(id, veltor_ai::AgentStatus::Finished(code));
+                }
             }
-            Err(_) => {
+            Err(ref err) => {
                 self.tasks
                     .set_status(task, veltor_core::TaskStatus::Failed(None));
+                if let Some(id) = agent {
+                    self.agents
+                        .set_status(id, veltor_ai::AgentStatus::Error(err.to_string()));
+                }
             }
         }
         self.poll_editor_watch();
@@ -1037,6 +1081,10 @@ impl App {
                 self.on_tasks_key(key);
                 return Ok(());
             }
+            Overlay::Agents => {
+                self.on_agents_key(key);
+                return Ok(());
+            }
             Overlay::None => {}
         }
         match self.router.handle(&key) {
@@ -1115,7 +1163,7 @@ impl App {
             Action::FocusExplorer => self.open_explorer(),
             Action::FocusGit => self.open_git(),
             Action::FocusTerminal => self.focus("Terminal"),
-            Action::FocusAgents => self.focus("Agents"),
+            Action::FocusAgents => self.open_agents(),
             Action::FocusMonitor => self.open_monitor(),
             Action::FocusTasks => self.open_tasks(),
         }
@@ -1152,7 +1200,10 @@ impl App {
             "focus-terminal" => self.focus("Terminal"),
             "focus-monitor" => self.open_monitor(),
             "focus-tasks" => self.open_tasks(),
-            "focus-agents" => self.focus("Agents"),
+            "focus-agents" => self.open_agents(),
+            "agent-claude-code" => self.launch_agent(veltor_ai::AgentAdapter::claude_code()),
+            "agent-codex" => self.launch_agent(veltor_ai::AgentAdapter::codex()),
+            "agent-gemini" => self.launch_agent(veltor_ai::AgentAdapter::gemini()),
             _ => {}
         }
     }
@@ -1519,6 +1570,7 @@ impl App {
             Overlay::Git => self.draw_git(frame, area),
             Overlay::Monitor => self.draw_monitor(frame, area),
             Overlay::Tasks => self.draw_tasks(frame, area),
+            Overlay::Agents => self.draw_agents(frame, area),
             // Drawn full-screen above (early return); unreachable here.
             Overlay::Editor => {}
             Overlay::None => {}
@@ -1973,6 +2025,290 @@ impl App {
             state.select(Some(self.task_sel.min(max)));
         }
         frame.render_stateful_widget(list, inner, &mut state);
+    }
+
+    /// Open the agents overlay, focusing the approvals pane when any is pending.
+    fn open_agents(&mut self) {
+        self.overlay = Overlay::Agents;
+        self.agent_sel = 0;
+        self.approval_sel = 0;
+        self.agents_pane = if self.approvals.pending_count() > 0 {
+            AgentsPane::Approvals
+        } else {
+            AgentsPane::Sessions
+        };
+        self.hint =
+            "Tab switch · ↑↓ select · a/o/r decide · c cancel · x prune · Esc close".to_owned();
+    }
+
+    /// A stable approval identity per adapter kind, independent of the panel's
+    /// session ids, so a grant remembered for "launch Claude Code" auto-approves
+    /// the next launch of that same agent.
+    fn approval_id_for(kind: veltor_ai::AgentKind) -> veltor_ai::SessionId {
+        match kind.id() {
+            "claude-code" => 1,
+            "codex" => 2,
+            "gemini" => 3,
+            _ => 9,
+        }
+    }
+
+    /// Launch a CLI agent. The launch itself is an approval-gated action: it is
+    /// submitted to the queue, so a remembered grant auto-approves it and
+    /// otherwise the operator decides from the panel before the agent spawns.
+    fn launch_agent(&mut self, adapter: veltor_ai::AgentAdapter) {
+        use veltor_ai::{AgentAction, AgentStatus, Risk, SessionLocation, Submit};
+
+        if !adapter.is_installed() {
+            self.hint = format!("{} is not installed", adapter.name);
+            return;
+        }
+        let aid = Self::approval_id_for(adapter.kind);
+        if self.held_agent_cmds.contains_key(&aid) {
+            self.hint = format!("{} is already awaiting approval", adapter.name);
+            return;
+        }
+        // Build the interactive command before the adapter moves into the panel.
+        let mut command = Command::new(&adapter.program);
+        command.args(adapter.args_for(&[]));
+        let name = format!("agent {}", adapter.name);
+        let action = AgentAction::RunCommand(name.clone());
+        let sid = self.agents.register(adapter, ".", SessionLocation::Local);
+
+        match self.approvals.submit(aid, action, Risk::Medium) {
+            Submit::AutoAllowed => {
+                self.pending_agent_launch = Some((sid, name, command));
+                self.hint = "agent launch auto-approved (remembered grant)".to_owned();
+            }
+            Submit::Queued(_) => {
+                self.agents.set_status(sid, AgentStatus::WaitingApproval);
+                self.held_agent_cmds.insert(aid, (sid, name, command));
+                self.open_agents();
+                self.agents_pane = AgentsPane::Approvals;
+                self.hint = "approval needed: a approve · o once · r reject".to_owned();
+            }
+        }
+    }
+
+    fn on_agents_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc => {
+                self.overlay = Overlay::None;
+                self.hint = self.tr.t("hint.default").to_owned();
+            }
+            KeyCode::Tab => {
+                self.agents_pane = match self.agents_pane {
+                    AgentsPane::Sessions => AgentsPane::Approvals,
+                    AgentsPane::Approvals => AgentsPane::Sessions,
+                };
+            }
+            KeyCode::Up => match self.agents_pane {
+                AgentsPane::Sessions => self.agent_sel = self.agent_sel.saturating_sub(1),
+                AgentsPane::Approvals => self.approval_sel = self.approval_sel.saturating_sub(1),
+            },
+            KeyCode::Down => match self.agents_pane {
+                AgentsPane::Sessions => {
+                    let len = self.agents.entries().len();
+                    if len > 0 {
+                        self.agent_sel = (self.agent_sel + 1).min(len - 1);
+                    }
+                }
+                AgentsPane::Approvals => {
+                    let len = self.approvals.pending_count();
+                    if len > 0 {
+                        self.approval_sel = (self.approval_sel + 1).min(len - 1);
+                    }
+                }
+            },
+            KeyCode::Char('a') => {
+                self.decide_selected_approval(veltor_ai::ApprovalDecision::Approve)
+            }
+            KeyCode::Char('o') => {
+                self.decide_selected_approval(veltor_ai::ApprovalDecision::ApproveOnce)
+            }
+            KeyCode::Char('r') => {
+                self.decide_selected_approval(veltor_ai::ApprovalDecision::Reject)
+            }
+            KeyCode::Char('c') => self.cancel_selected_agent(),
+            KeyCode::Char('x') => {
+                self.agents.prune_terminal();
+                let len = self.agents.entries().len();
+                if self.agent_sel >= len {
+                    self.agent_sel = len.saturating_sub(1);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Resolve the selected pending request through the engine. `Allowed`
+    /// releases the held launch (and `Approve` has the queue remember the grant,
+    /// so the same agent launches without asking next time); `Denied` drops it
+    /// and errors the session.
+    fn decide_selected_approval(&mut self, decision: veltor_ai::ApprovalDecision) {
+        use veltor_ai::{AgentStatus, Resolution};
+
+        let Some(req) = self.approvals.pending().get(self.approval_sel).cloned() else {
+            return;
+        };
+        let Some(res) = self.approvals.decide(req.id, decision) else {
+            return;
+        };
+        match res {
+            Resolution::Allowed => {
+                if let Some((sid, name, command)) = self.held_agent_cmds.remove(&req.agent_id) {
+                    self.agents.set_status(sid, AgentStatus::Running);
+                    self.pending_agent_launch = Some((sid, name, command));
+                }
+                self.hint = "approved".to_owned();
+            }
+            Resolution::Denied => {
+                if let Some((sid, _, _)) = self.held_agent_cmds.remove(&req.agent_id) {
+                    self.agents
+                        .set_status(sid, AgentStatus::Error("rejected".to_owned()));
+                }
+                self.hint = "rejected".to_owned();
+            }
+        }
+        let len = self.approvals.pending_count();
+        if self.approval_sel >= len {
+            self.approval_sel = len.saturating_sub(1);
+        }
+    }
+
+    /// Cancel the selected agent: mark it terminal, drop its pending requests and
+    /// any launch held for it.
+    fn cancel_selected_agent(&mut self) {
+        let Some(entry) = self.agents.entries().get(self.agent_sel) else {
+            return;
+        };
+        let id = entry.session.id;
+        self.agents.cancel(id);
+        // Drop any approval request/held launch tied to this panel session.
+        if let Some(&aid) = self
+            .held_agent_cmds
+            .iter()
+            .find(|(_, (sid, _, _))| *sid == id)
+            .map(|(aid, _)| aid)
+        {
+            self.approvals.drop_agent(aid);
+            self.held_agent_cmds.remove(&aid);
+        }
+        self.hint = "agent cancelled".to_owned();
+    }
+
+    fn draw_agents(&self, frame: &mut Frame, area: Rect) {
+        let styles = self.theme.styles();
+        let width = (area.width * 9 / 10).clamp(56.min(area.width), area.width);
+        let height = (area.height * 9 / 10).clamp(16.min(area.height), area.height);
+        let rect = veltor_ui::centered_rect(area, width, height);
+        frame.render_widget(Clear, rect);
+
+        let outer = Block::default()
+            .borders(Borders::ALL)
+            .border_style(styles.palette_border)
+            .title(format!(
+                " Agents · {} active · {} pending ",
+                self.agents.active().count(),
+                self.approvals.pending_count()
+            ));
+        let inner = outer.inner(rect);
+        frame.render_widget(outer, rect);
+
+        let rows =
+            Layout::vertical([Constraint::Percentage(55), Constraint::Percentage(45)]).split(inner);
+
+        // Sessions pane.
+        let sess_focus = self.agents_pane == AgentsPane::Sessions;
+        let sess_items: Vec<ListItem> = if self.agents.is_empty() {
+            vec![ListItem::new("no agents — launch one from the palette")]
+        } else {
+            self.agents
+                .entries()
+                .iter()
+                .map(|e| {
+                    let usage = match (e.usage.tokens, e.usage.cost_usd) {
+                        (Some(t), Some(c)) => format!("{t} tok ${c:.4}"),
+                        (Some(t), None) => format!("{t} tok"),
+                        _ => "—".to_owned(),
+                    };
+                    ListItem::new(format!(
+                        "{:<10} {:<8} {:<12} {}",
+                        e.session.adapter.name,
+                        e.session.status.label(),
+                        e.session.location.label(),
+                        usage
+                    ))
+                })
+                .collect()
+        };
+        let sess_border = if sess_focus {
+            styles.palette_selected
+        } else {
+            styles.palette_border
+        };
+        let sess_list = List::new(sess_items)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(sess_border)
+                    .title(if sess_focus {
+                        "Sessions ◂"
+                    } else {
+                        "Sessions"
+                    }),
+            )
+            .style(styles.palette_item)
+            .highlight_style(styles.palette_selected.add_modifier(Modifier::BOLD));
+        let mut sess_state = ListState::default();
+        if sess_focus && !self.agents.is_empty() {
+            let max = self.agents.entries().len().saturating_sub(1);
+            sess_state.select(Some(self.agent_sel.min(max)));
+        }
+        frame.render_stateful_widget(sess_list, rows[0], &mut sess_state);
+
+        // Approvals pane.
+        let appr_focus = self.agents_pane == AgentsPane::Approvals;
+        let appr_items: Vec<ListItem> = if self.approvals.pending().is_empty() {
+            vec![ListItem::new("no pending approvals")]
+        } else {
+            self.approvals
+                .pending()
+                .iter()
+                .map(|r| {
+                    let risk = match r.risk {
+                        veltor_ai::Risk::Low => "low",
+                        veltor_ai::Risk::Medium => "med",
+                        veltor_ai::Risk::High => "HIGH",
+                    };
+                    ListItem::new(format!("[{}] {}", risk, r.action.describe()))
+                })
+                .collect()
+        };
+        let appr_border = if appr_focus {
+            styles.palette_selected
+        } else {
+            styles.palette_border
+        };
+        let appr_list = List::new(appr_items)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(appr_border)
+                    .title(if appr_focus {
+                        "Approvals ◂  (a approve · o once · r reject)"
+                    } else {
+                        "Approvals"
+                    }),
+            )
+            .style(styles.palette_item)
+            .highlight_style(styles.palette_selected.add_modifier(Modifier::BOLD));
+        let mut appr_state = ListState::default();
+        if appr_focus && !self.approvals.pending().is_empty() {
+            let max = self.approvals.pending_count().saturating_sub(1);
+            appr_state.select(Some(self.approval_sel.min(max)));
+        }
+        frame.render_stateful_widget(appr_list, rows[1], &mut appr_state);
     }
 
     /// The status-bar hint, annotated with the scrollback offset when scrolled.
@@ -2777,6 +3113,9 @@ fn palette_items() -> Vec<PaletteItem> {
         PaletteItem::new("focus-monitor", "Focus Monitor"),
         PaletteItem::new("focus-tasks", "Focus Tasks"),
         PaletteItem::new("focus-agents", "Focus Agents"),
+        PaletteItem::new("agent-claude-code", "Launch agent: Claude Code"),
+        PaletteItem::new("agent-codex", "Launch agent: Codex"),
+        PaletteItem::new("agent-gemini", "Launch agent: Gemini"),
         PaletteItem::new("help", "Help"),
     ]
 }

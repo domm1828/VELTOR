@@ -11,3 +11,10 @@ description = "Local PTY sessions, VT parsing, scrollback and output sanitizatio
 anyhow = "1.0.105"
 portable-pty = "0.9.0"
 vt100 = "0.18.1"
+
+[dev-dependencies]
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "sanitize"
+harness = false

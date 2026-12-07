@@ -1,0 +1,43 @@
+# cargo-fuzz targets for VELTOR's untrusted-input parsers (plan §11, issue #26).
+#
+# This is cargo-fuzz's own crate: its own workspace, built with nightly and
+# libFuzzer (`cargo +nightly fuzz run <target>`). It is excluded from the main
+# workspace so ordinary `cargo build`/`cargo test` never pull in libFuzzer.
+[package]
+name = "veltor-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+veltor-terminal = { path = "../crates/veltor-terminal" }
+veltor-ssh = { path = "../crates/veltor-ssh" }
+veltor-storage = { path = "../crates/veltor-storage" }
+
+[[bin]]
+name = "escape_parser"
+path = "fuzz_targets/escape_parser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ssh_config"
+path = "fuzz_targets/ssh_config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "toml_config"
+path = "fuzz_targets/toml_config.rs"
+test = false
+doc = false
+bench = false
+
+# Detach from the parent workspace.
+[workspace]

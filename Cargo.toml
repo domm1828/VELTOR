@@ -26,6 +26,9 @@ members = [
     "crates/veltor-mcp",
     "crates/veltor-ai",
 ]
+# `fuzz/` is cargo-fuzz's own crate (its own workspace, nightly + libFuzzer);
+# keep it out of the main workspace so ordinary builds never touch it.
+exclude = ["fuzz"]
 
 # Metadatos compartidos: cada crate los hereda con `.workspace = true`.
 [workspace.package]

@@ -70,6 +70,8 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("doctor") => doctor(),
+        Some("agents") => agents_list(),
+        Some("agent") => agent_run(&args[1..]),
         Some("tui") | None => match run_tui() {
             Ok(code) => code,
             Err(err) => {
@@ -94,6 +96,8 @@ fn print_help() {
     println!("COMMANDS:");
     println!("    tui            Launch the interactive terminal (default)");
     println!("    doctor         Diagnose the environment (PTY, Git, keyring, SSH, agents)");
+    println!("    agents         List supported CLI agents and whether each is installed");
+    println!("    agent run <id> Launch a CLI agent (claude-code | codex | gemini) and interact");
     println!();
     println!("OPTIONS:");
     println!("    -h, --help     Print this help");
@@ -162,6 +166,86 @@ fn doctor() -> ExitCode {
     }
 
     ExitCode::from(report.exit_code() as u8)
+}
+
+/// List the supported CLI agents and whether each one is installed. A missing
+/// agent is reported plainly, never a crash (issue #17).
+fn agents_list() -> ExitCode {
+    use veltor_ai::AgentAdapter;
+
+    println!("VELTOR {VERSION} — CLI agents");
+    println!();
+    for adapter in AgentAdapter::builtins() {
+        let (mark, state) = if adapter.is_installed() {
+            ("[ ok ]", "installed")
+        } else {
+            ("[ -- ]", "not installed")
+        };
+        println!(
+            "  {mark} {:<12} {:<13} ({})",
+            adapter.kind.id(),
+            state,
+            adapter.program
+        );
+    }
+    println!();
+    println!("Launch one with:  veltor agent run <id> [-- agent args...]");
+    ExitCode::SUCCESS
+}
+
+/// Launch a CLI agent and hand it the terminal so the user interacts with it
+/// directly (issue #17). The agent keeps its own behaviour; VELTOR only starts
+/// it in the current directory and reports cleanly if it is not installed.
+fn agent_run(rest: &[String]) -> ExitCode {
+    use std::process::Command;
+
+    use veltor_ai::AgentAdapter;
+
+    // Expect: run <id> [-- extra args...]
+    if rest.first().map(String::as_str) != Some("run") || rest.len() < 2 {
+        eprintln!("usage: veltor agent run <claude-code|codex|gemini> [-- args...]");
+        return ExitCode::from(2);
+    }
+    let id = rest[1].as_str();
+    let adapter = match id {
+        "claude-code" | "claude" => AgentAdapter::claude_code(),
+        "codex" => AgentAdapter::codex(),
+        "gemini" => AgentAdapter::gemini(),
+        other => {
+            eprintln!("veltor: unknown agent '{other}' (expected claude-code, codex or gemini)");
+            return ExitCode::from(2);
+        }
+    };
+
+    // Everything after a literal `--` is passed through to the agent untouched.
+    let extra: Vec<String> = match rest.iter().position(|a| a == "--") {
+        Some(sep) => rest[sep + 1..].to_vec(),
+        None => Vec::new(),
+    };
+
+    if !adapter.is_installed() {
+        eprintln!(
+            "veltor: {} is not installed (program '{}' not found on PATH)",
+            adapter.name, adapter.program
+        );
+        return ExitCode::from(1);
+    }
+
+    // Inherit the terminal's stdio so the agent is fully interactive.
+    match Command::new(&adapter.program)
+        .args(adapter.args_for(&extra))
+        .status()
+    {
+        Ok(status) => ExitCode::from(status.code().unwrap_or(1) as u8),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("veltor: {} is not installed", adapter.name);
+            ExitCode::from(1)
+        }
+        Err(e) => {
+            eprintln!("veltor: could not start {}: {e}", adapter.name);
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// Set up the terminal, run the event loop, and restore on exit.

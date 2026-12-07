@@ -8,3 +8,20 @@ repository.workspace = true
 description = "CLI-agent management and model-API providers, approvals and checkpoints."
 
 [dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+tokio = { version = "1.54.1", default-features = false, features = [
+    "rt",
+    "process",
+    "io-util",
+    "sync",
+    "time",
+    "macros",
+] }
+
+[dev-dependencies]
+tokio = { version = "1.54.1", default-features = false, features = [
+    "rt",
+    "macros",
+    "process",
+    "io-util",
+] }

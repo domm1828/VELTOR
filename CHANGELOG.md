@@ -7,6 +7,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Interactive AI agents panel and approval queue in the TUI (issue #65): press
+  `Ctrl+G` then `a` (or the "Focus Agents" palette command) for an overlay with
+  two panes — the supervised agent sessions (adapter, live status, location,
+  reported token/cost usage) and the unified approval queue (agent, requested
+  action, risk). `Tab` switches pane, `↑`/`↓` select, `a`/`o`/`r` approve /
+  approve-once / reject the selected request, `c` cancels an agent and `x`
+  prunes finished ones. Launching a CLI agent (`agent-*` palette commands) is an
+  approval-gated action: a remembered grant auto-launches it, otherwise it waits
+  for the operator's decision before spawning. Built on the `veltor-ai`
+  `AgentPanel`/`ApprovalQueue` engines.
 - Interactive tasks panel in the TUI (issue #64): press `Ctrl+G` then `k` (or
   the "Focus Tasks" palette command) for an overlay listing in-flight jobs over
   the `veltor-core` task table. Each terminal session shows as a running task

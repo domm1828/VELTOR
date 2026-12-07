@@ -7,6 +7,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Keyboard-help overlay and which-key hints in the TUI (issue #76): press `F1`
+  or `?` (after `Ctrl+G`) for a cheatsheet of every shortcut — the command-prefix
+  section is generated from the live keymap so it never drifts, with per-panel
+  keys listed below. Pressing `Ctrl+G` now shows a which-key popup of the
+  actions available for the next keystroke, so the prefix is discoverable
+  instead of hidden. Added `Action::label()` and `Keymap::entries()` to
+  `veltor-ui`.
 - Interactive MCP panel in the TUI (issue #66): press `Ctrl+G` then `i` (or the
   "Focus MCP" palette command) for an overlay over the `veltor-mcp` engine with
   the declared servers (name, trust source, state), the selected server's tools

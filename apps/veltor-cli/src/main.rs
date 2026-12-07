@@ -49,8 +49,8 @@ use veltor_ssh::SessionLocation;
 use veltor_terminal::{PtySession, SessionConfig, SessionManager};
 use veltor_ui::input::Action;
 use veltor_ui::{
-    Clipboard, CommandPalette, InputRouter, MemoryClipboard, PaletteItem, Routed, SystemClipboard,
-    Theme,
+    Clipboard, CommandPalette, InputMode, InputRouter, MemoryClipboard, PaletteItem, Routed,
+    SystemClipboard, Theme,
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -803,6 +803,7 @@ enum Overlay {
     Tasks,
     Agents,
     Mcp,
+    Help,
 }
 
 /// Which pane of the agents overlay has the keyboard.
@@ -1147,7 +1148,18 @@ impl App {
                 self.on_mcp_key(key);
                 return Ok(());
             }
+            Overlay::Help => {
+                // Any key closes the help overlay.
+                self.overlay = Overlay::None;
+                self.hint = self.tr.t("hint.default").to_owned();
+                return Ok(());
+            }
             Overlay::None => {}
+        }
+        // F1 opens help from the terminal without the prefix.
+        if key.code == KeyCode::F(1) {
+            self.open_help();
+            return Ok(());
         }
         match self.router.handle(&key) {
             Routed::Forward => {
@@ -1194,9 +1206,7 @@ impl App {
                 self.overlay = Overlay::Palette;
                 self.hint = self.tr.t("hint.palette").to_owned();
             }
-            Action::Help => {
-                self.hint = self.tr.t("hint.prefix").to_owned();
-            }
+            Action::Help => self.open_help(),
             Action::Quit => self.should_quit = true,
             Action::NewSession => self.new_session()?,
             Action::NextSession => {
@@ -1636,9 +1646,16 @@ impl App {
             Overlay::Tasks => self.draw_tasks(frame, area),
             Overlay::Agents => self.draw_agents(frame, area),
             Overlay::Mcp => self.draw_mcp(frame, area),
+            Overlay::Help => self.draw_help(frame, area),
             // Drawn full-screen above (early return); unreachable here.
             Overlay::Editor => {}
             Overlay::None => {}
+        }
+
+        // While the command prefix is pending, show a which-key popup of the
+        // actions available for the next keystroke.
+        if self.overlay == Overlay::None && self.router.mode() == InputMode::Command {
+            self.draw_which_key(frame, area);
         }
     }
 
@@ -2693,6 +2710,95 @@ impl App {
             )
             .style(styles.palette_item);
         frame.render_widget(log_list, rows[1]);
+    }
+
+    /// Open the full keybinding help overlay.
+    fn open_help(&mut self) {
+        self.overlay = Overlay::Help;
+        self.hint = "any key or Esc to close".to_owned();
+    }
+
+    /// A which-key popup listing the actions available after the command prefix.
+    fn draw_which_key(&self, frame: &mut Frame, area: Rect) {
+        let styles = self.theme.styles();
+        let entries = self.router.keymap().entries();
+        let lines: Vec<String> = entries
+            .iter()
+            .map(|(c, a)| format!("{:>8}  {}", c.to_string(), a.label()))
+            .collect();
+
+        let width = 38u16.min(area.width);
+        let height = (lines.len() as u16 + 2).min(area.height);
+        let rect = veltor_ui::centered_rect(area, width, height);
+        frame.render_widget(Clear, rect);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(styles.palette_border)
+            .title(" Ctrl+G then… ");
+        let inner = block.inner(rect);
+        frame.render_widget(block, rect);
+        frame.render_widget(
+            Paragraph::new(lines.join("\n")).style(styles.palette_item),
+            inner,
+        );
+    }
+
+    /// The full keybinding cheatsheet. The command-prefix section is generated
+    /// from the live keymap so it never drifts; the per-panel keys below are the
+    /// overlay-specific bindings handled outside the keymap.
+    fn draw_help(&self, frame: &mut Frame, area: Rect) {
+        use std::fmt::Write as _;
+
+        let styles = self.theme.styles();
+        let width = (area.width * 8 / 10).clamp(52.min(area.width), area.width);
+        let height = (area.height * 9 / 10).clamp(18.min(area.height), area.height);
+        let rect = veltor_ui::centered_rect(area, width, height);
+        frame.render_widget(Clear, rect);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(styles.palette_border)
+            .title(" Help · keyboard ");
+        let inner = block.inner(rect);
+        frame.render_widget(block, rect);
+
+        let mut s = String::new();
+        let _ = writeln!(s, "Command prefix: Ctrl+G, then one of:");
+        for (c, a) in self.router.keymap().entries() {
+            let _ = writeln!(s, "  {:>8}  {}", c.to_string(), a.label());
+        }
+        let _ = writeln!(s, "\nAnywhere:");
+        let _ = writeln!(s, "  F1 / ?    this help");
+        let _ = writeln!(s, "  Esc       close the active panel");
+        let _ = writeln!(s, "  PgUp/PgDn scroll the terminal");
+        let _ = writeln!(s, "\nIn panels/overlays:");
+        let _ = writeln!(s, "  Up/Down   move the selection");
+        let _ = writeln!(s, "  Tab       switch pane (agents, MCP)");
+        let _ = writeln!(s, "  Enter     activate / open");
+        let _ = writeln!(s, "  Esc       close the panel");
+        let _ = writeln!(s, "\nPer panel:");
+        let _ = writeln!(s, "  Explorer  e editor · o $EDITOR · y copy path");
+        let _ = writeln!(
+            s,
+            "  Editor    Ctrl+S save · Ctrl+F find · Ctrl+Z/Y undo/redo · Ctrl+C/V copy line/paste"
+        );
+        let _ = writeln!(s, "  Git       s/u stage/unstage · o external tool");
+        let _ = writeln!(s, "  Monitor   s sort · p pause · +/- interval · r refresh");
+        let _ = writeln!(s, "  Tasks     c cancel · x clear finished");
+        let _ = writeln!(
+            s,
+            "  Agents    a/o/r approve/once/reject · c cancel · x prune"
+        );
+        let _ = writeln!(
+            s,
+            "  MCP       s start · y confirm repo · 1/2/3 allow/ask/deny · Enter call"
+        );
+
+        frame.render_widget(
+            Paragraph::new(s)
+                .style(styles.palette_item)
+                .wrap(Wrap { trim: false }),
+            inner,
+        );
     }
 
     /// The status-bar hint, annotated with the scrollback offset when scrolled.

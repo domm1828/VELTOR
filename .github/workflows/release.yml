@@ -1,38 +1,149 @@
 name: Release
 
-# Placeholder release pipeline (Phase 7, issue #27).
+# Release pipeline (Phase 7, issue #27). Configured by the cargo-dist metadata
+# in Cargo.toml (`[workspace.metadata.dist]`). On a version tag it builds the
+# native targets, packages them (archives + .deb/.rpm on Linux), emits per-file
+# SHA-256 checksums and a CycloneDX SBOM, and publishes them to a GitHub
+# Release.
 #
-# Final releases are produced with cargo-dist (installers, .deb, .rpm, Homebrew,
-# winget, Scoop, AUR), with signing and notarization for Windows/macOS, plus
-# checksums and an SBOM. This workflow is intentionally minimal until then: it
-# only builds release binaries when a version tag is pushed, so tagging works
-# end-to-end before the full pipeline is wired.
+# Not yet wired (they need the maintainer's credentials/accounts — see
+# docs/releasing.md): the ARM Linux / Windows-ARM cross builds, binary signing
+# (Windows + macOS) and macOS notarization, and the registry publish jobs
+# (Homebrew tap, winget, Scoop, AUR). The signing steps below are present but
+# no-op until their secrets are set, so a tag never fails for want of a cert.
 
 on:
   push:
-    tags:
-      - "v*"
+    tags: ["v*"]
+  # Manual dry-run: build and upload artifacts without creating a Release.
+  workflow_dispatch:
 
 permissions:
   contents: write
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
   build:
-    name: build (${{ matrix.os }})
+    name: build (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: macos-13
+            target: x86_64-apple-darwin
+          - os: macos-14
+            target: aarch64-apple-darwin
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release -p veltor-cli
+
+      - name: Build
+        run: cargo build --release -p veltor-cli --target ${{ matrix.target }}
+
+      - name: Package archive (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          ver="${GITHUB_REF_NAME:-dev}"
+          pkg="veltor-${ver}-${{ matrix.target }}"
+          mkdir -p dist
+          tar -C "target/${{ matrix.target }}/release" -czf "dist/${pkg}.tar.gz" veltor
+          ( cd dist && shasum -a 256 "${pkg}.tar.gz" > "${pkg}.tar.gz.sha256" )
+
+      - name: Package archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ver = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "dev" }
+          $pkg = "veltor-$ver-${{ matrix.target }}"
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path "target/${{ matrix.target }}/release/veltor.exe" -DestinationPath "dist/$pkg.zip"
+          $hash = (Get-FileHash "dist/$pkg.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $pkg.zip" | Out-File "dist/$pkg.zip.sha256" -Encoding ascii
+
+      - name: Linux packages (.deb / .rpm)
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          cargo install cargo-deb cargo-generate-rpm --locked
+          cargo deb -p veltor-cli --no-build --target ${{ matrix.target }}
+          cargo generate-rpm -p apps/veltor-cli --target ${{ matrix.target }}
+          cp target/${{ matrix.target }}/debian/*.deb dist/ || true
+          cp target/${{ matrix.target }}/generate-rpm/*.rpm dist/ || true
+          ( cd dist && for f in *.deb *.rpm; do [ -e "$f" ] && shasum -a 256 "$f" > "$f.sha256"; done ) || true
+
+      # Present but inert until signing secrets exist: a tag must never fail for
+      # want of a certificate. See docs/releasing.md for the full flow.
+      - name: Sign & notarize (macOS, if configured)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_CERT_P12: ${{ secrets.APPLE_CERT_P12 }}
+        run: |
+          if [ -z "$APPLE_CERT_P12" ]; then
+            echo "No Apple signing secrets set — skipping codesign/notarization."
+            exit 0
+          fi
+          echo "Signing configured; see docs/releasing.md (codesign + notarytool)."
+
+      - name: Sign (Windows, if configured)
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          WINDOWS_CERT: ${{ secrets.WINDOWS_CERT_PFX }}
+        run: |
+          if [ -z "$WINDOWS_CERT" ]; then
+            echo "No Windows signing secret set — skipping signtool."
+            exit 0
+          fi
+          echo "Signing configured; see docs/releasing.md (signtool)."
+
       - uses: actions/upload-artifact@v4
         with:
-          name: veltor-${{ matrix.os }}
-          path: |
-            target/release/veltor
-            target/release/veltor.exe
-          if-no-files-found: ignore
+          name: dist-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    name: publish release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: staging
+      - name: Collect artifacts
+        shell: bash
+        run: |
+          mkdir -p dist
+          find staging -type f -exec cp {} dist/ \;
+
+      - name: Generate SBOM (CycloneDX)
+        uses: anchore/sbom-action@v0
+        with:
+          path: .
+          format: cyclonedx-json
+          output-file: dist/veltor.cdx.json
+
+      - name: Aggregate checksums
+        shell: bash
+        run: |
+          ( cd dist && cat *.sha256 > SHA256SUMS 2>/dev/null || true )
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true

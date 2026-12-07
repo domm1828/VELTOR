@@ -33,3 +33,20 @@ tokio = { version = "1.54.1", default-features = false, features = [
 tracing = "0.1.44"
 veltor-i18n.workspace = true
 veltor-storage.workspace = true
+
+# Linux package metadata (issue #27). The maintainer is deliberately a generic
+# project identity — no individual's private email in published packages.
+[package.metadata.deb]
+maintainer = "VELTOR contributors <https://github.com/domm1828/VELTOR>"
+copyright = "The VELTOR contributors"
+extended-description = "VELTOR is a keyboard-first Developer Operating Environment for the terminal: local and remote terminals, a file explorer and editor, Git, system monitoring, AI agents and MCP."
+section = "devel"
+priority = "optional"
+# cargo-deb resolves the workspace target dir for the binary; only the binary is
+# shipped to keep the asset paths robust across the workspace layout.
+assets = [["target/release/veltor", "usr/bin/", "755"]]
+
+[package.metadata.generate-rpm]
+assets = [
+    { source = "target/release/veltor", dest = "/usr/bin/veltor", mode = "755" },
+]

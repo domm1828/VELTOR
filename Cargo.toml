@@ -62,3 +62,32 @@ veltor-mcp = { path = "crates/veltor-mcp", version = "0.0.0" }
 opt-level = 3
 lto = "thin"
 strip = true
+
+# The profile cargo-dist uses when it builds release artifacts.
+[profile.dist]
+inherits = "release"
+lto = "thin"
+
+# cargo-dist configuration (plan §10 Fase 7, §12, issue #27). This is the
+# canonical config `dist init`/`dist generate` reads; it captures the full
+# target and installer matrix. The repository's release.yml builds, packages
+# (.deb/.rpm), checksums and SBOMs the native targets today; the ARM cross
+# builds, binary signing + macOS notarization, and the registry publish jobs
+# (Homebrew/winget/Scoop/AUR) are driven from here once the signing certs and
+# publish tokens are provisioned — see docs/releasing.md.
+[workspace.metadata.dist]
+cargo-dist-version = "0.28.0"
+ci = ["github"]
+installers = ["shell", "powershell", "homebrew"]
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+]
+publish-jobs = ["homebrew"]
+install-path = "CARGO_HOME"
+# A changelog per release is derived from CHANGELOG.md.
+install-updater = false

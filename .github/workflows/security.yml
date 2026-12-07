@@ -19,6 +19,14 @@ jobs:
         with:
           command: check
 
+  crate-deps:
+    name: crate dependency graph
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Enforces the acyclic crate dependency graph (plan §7, ADR 0004).
+      - run: bash scripts/check-crate-deps.sh
+
   cargo-audit:
     name: cargo-audit (RUSTSEC advisories)
     runs-on: ubuntu-latest

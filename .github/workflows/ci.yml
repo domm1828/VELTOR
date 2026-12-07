@@ -25,13 +25,6 @@ jobs:
           components: rustfmt
       - run: cargo fmt --all --check
 
-  crate-deps:
-    name: crate dependency graph
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: bash scripts/check-crate-deps.sh
-
   test:
     name: test (${{ matrix.os }})
     needs: [fmt]

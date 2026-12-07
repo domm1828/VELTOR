@@ -51,3 +51,24 @@ vulnerability, see [`../SECURITY.md`](../SECURITY.md).
 
 - **No telemetry by default.** Error reports are opt-in and previewed before
   sending. Update checks are optional and never install without confirmation.
+
+## Supply chain & audits
+
+Automated, on every pull request and weekly on a schedule (`security.yml`):
+
+- **`cargo-audit`** — RUSTSEC advisories against the lockfile.
+- **`cargo-deny`** — license allow-list, advisory and source policy
+  (`deny.toml`); license exceptions are recorded as ADRs.
+- **Crate dependency graph** — the acyclic internal graph is enforced
+  (`scripts/check-crate-deps.sh`, plan §7, ADR 0004).
+
+Dependencies are kept permissive-licensed (MIT / Apache-2.0 and compatible);
+each release ships a CycloneDX **SBOM** and SHA-256 checksums (see
+[`releasing.md`](releasing.md)).
+
+**External audit status:** an independent external security audit is an exit
+criterion for the first stable (1.0) release and has **not yet been performed**.
+The measures above, plus the credential, SSH, terminal-sanitization, AI-context
+and MCP protections documented in this file, are VELTOR's current posture.
+There are no known critical issues open; report a vulnerability via
+[`../SECURITY.md`](../SECURITY.md).

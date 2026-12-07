@@ -233,6 +233,30 @@ pub enum Action {
     ScrollDown,
 }
 
+impl Action {
+    /// A short human-readable label for help and hint displays.
+    pub fn label(self) -> &'static str {
+        match self {
+            Action::OpenPalette => "Command palette",
+            Action::Help => "Help",
+            Action::Quit => "Quit",
+            Action::FocusExplorer => "File explorer",
+            Action::FocusGit => "Git panel",
+            Action::FocusTerminal => "Terminal",
+            Action::FocusAgents => "AI agents + approvals",
+            Action::FocusMonitor => "System monitor",
+            Action::FocusTasks => "Tasks",
+            Action::FocusMcp => "MCP servers",
+            Action::NewSession => "New tab",
+            Action::NextSession => "Next tab",
+            Action::PrevSession => "Previous tab",
+            Action::CloseSession => "Close tab",
+            Action::ScrollUp => "Scroll up",
+            Action::ScrollDown => "Scroll down",
+        }
+    }
+}
+
 /// Which keystrokes VELTOR is currently interpreting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum InputMode {
@@ -361,6 +385,19 @@ impl Keymap {
             .filter(|(_, &a)| a == action)
             .map(|(c, _)| c.clone())
             .min_by_key(|c| c.to_string().len())
+    }
+
+    /// All bindings as `(chord, action)` pairs, ordered by action label then
+    /// chord, so the help overlay renders deterministically from the live map.
+    pub fn entries(&self) -> Vec<(Chord, Action)> {
+        let mut v: Vec<(Chord, Action)> =
+            self.bindings.iter().map(|(c, &a)| (c.clone(), a)).collect();
+        v.sort_by(|(ca, aa), (cb, ab)| {
+            aa.label()
+                .cmp(ab.label())
+                .then_with(|| ca.to_string().cmp(&cb.to_string()))
+        });
+        v
     }
 }
 

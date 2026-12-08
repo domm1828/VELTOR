@@ -46,6 +46,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   summary (CPU/RAM/Disk bars with threshold colours, already in #93) now carries
   a dim `Ctrl+G m · clic para ampliar` hint, and clicking it opens the full
   monitor overlay (processes, network, …), matching the explorer/git panels.
+- Panel-scoped mouse-wheel scrolling in the dashboard (issue #98): the wheel is
+  now routed to the panel under the cursor — over the explorer it moves the
+  selection, anywhere else (including the terminal panel) it scrolls the focused
+  terminal's scrollback. Previously any wheel event scrolled the terminal
+  regardless of where the cursor was.
 - Optional themed shell-prompt integration in the TUI (issue #82): the "Shell
   prompt…" palette command detects installed prompt tools (starship,
   oh-my-posh) and lets you opt one in (or "Off"); the choice is persisted and

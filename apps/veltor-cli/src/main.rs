@@ -1401,8 +1401,8 @@ impl App {
             MouseEventKind::Down(MouseButton::Middle) => {
                 self.on_mouse_click(mouse.column, mouse.row, true);
             }
-            MouseEventKind::ScrollUp => self.on_mouse_scroll(true),
-            MouseEventKind::ScrollDown => self.on_mouse_scroll(false),
+            MouseEventKind::ScrollUp => self.on_mouse_scroll(true, mouse.column, mouse.row),
+            MouseEventKind::ScrollDown => self.on_mouse_scroll(false, mouse.column, mouse.row),
             _ => {}
         }
     }
@@ -1579,10 +1579,26 @@ impl App {
         }
     }
 
-    fn on_mouse_scroll(&mut self, up: bool) {
+    fn on_mouse_scroll(&mut self, up: bool, col: u16, row: u16) {
         match self.overlay {
             Overlay::None => {
-                if let Some(s) = self.sessions.active_mut() {
+                // In the dashboard, route the wheel to the panel under the
+                // cursor: over the explorer it moves the selection, anywhere
+                // else (including the terminal panel) it scrolls the focused
+                // terminal's scrollback.
+                if self
+                    .ex_list_geom
+                    .get()
+                    .is_some_and(|p| rect_contains(p, col, row))
+                {
+                    if let Some(e) = self.explorer.as_mut() {
+                        if up {
+                            e.select_prev();
+                        } else {
+                            e.select_next();
+                        }
+                    }
+                } else if let Some(s) = self.sessions.active_mut() {
                     if up {
                         s.scroll_up(3);
                     } else {

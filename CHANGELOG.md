@@ -51,6 +51,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   selection, anywhere else (including the terminal panel) it scrolls the focused
   terminal's scrollback. Previously any wheel event scrolled the terminal
   regardless of where the cursor was.
+- Inline diff markers, always-visible tabs and a mode chip in the dashboard
+  editor (issue #95): each line now carries a one-column gutter marker showing
+  how it differs from the committed (`HEAD`) version — green for added, amber
+  for modified, red where lines were removed (`+`/`~`/`-` under the no-colour
+  theme). The tab bar is always visible with a `●` dirty marker on changed
+  files, and the editor status line starts with a `NORMAL`/`INSERT`/`FIND` mode
+  chip. Markers come from a new `veltor-git` method `diff_file_vs_head` (working
+  tree vs `HEAD`, so staged changes count too) and are refreshed on the context
+  timer and after each save, open and tab switch — not on every keystroke.
 - Optional themed shell-prompt integration in the TUI (issue #82): the "Shell
   prompt…" palette command detects installed prompt tools (starship,
   oh-my-posh) and lets you opt one in (or "Off"); the choice is persisted and

@@ -15,6 +15,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   unaffected.
 
 ### Added
+- Dashboard view as the default layout (issue #93): VELTOR now opens as a tiled
+  mosaic instead of a full-screen terminal — a header (`VELTOR` wordmark,
+  workspace, local/remote badge, command-prefix hint and an AI-approvals badge),
+  a left column (explorer + git summary), a center editor area, a monitor/agents
+  row and the live terminal as a panel, plus a footer. Panels use rounded themed
+  borders; the terminal panel is sized to its area (the PTY resizes to the panel,
+  not the whole window) and stays the focused/interactive pane, while Ctrl+G
+  overlays act as full "focus" views. Added `panel_block` and `render_hgauge`
+  helpers to `veltor-ui`. First piece of Fase 9 (milestone #12).
 - Optional themed shell-prompt integration in the TUI (issue #82): the "Shell
   prompt…" palette command detects installed prompt tools (starship,
   oh-my-posh) and lets you opt one in (or "Off"); the choice is persisted and

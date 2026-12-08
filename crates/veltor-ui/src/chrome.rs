@@ -3,9 +3,9 @@
 //! panels and are themed via [`crate::Theme`].
 
 use ratatui::layout::{Alignment, Position, Rect};
-use ratatui::style::Modifier;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use ratatui::Frame;
 
 use crate::input::InputMode;
@@ -86,6 +86,63 @@ pub fn render_empty_state(frame: &mut Frame, area: Rect, theme: Theme, message: 
             .alignment(Alignment::Center),
         row,
     );
+}
+
+/// A themed dashboard panel frame: a rounded border with a dimmed section
+/// `title`, accented when `focused`. Render it, then draw into its `inner`.
+pub fn panel_block(theme: Theme, title: &str, focused: bool) -> Block<'static> {
+    let styles = theme.styles();
+    let border = if focused {
+        styles.palette_match
+    } else {
+        styles.palette_border
+    };
+    let title_style = if focused {
+        styles.palette_match.add_modifier(Modifier::BOLD)
+    } else {
+        styles.palette_item.add_modifier(Modifier::DIM)
+    };
+    Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(border)
+        .title_top(Line::from(Span::styled(format!(" {title} "), title_style)))
+}
+
+/// Draw a labeled horizontal bar (gauge) on a single-row `area`:
+/// `LABEL ███████░░░░ 42%`. `fill` styles the filled portion; the track is
+/// dimmed. `percent` is clamped to 0..=100.
+pub fn render_hgauge(
+    frame: &mut Frame,
+    area: Rect,
+    theme: Theme,
+    label: &str,
+    percent: u16,
+    fill: Style,
+) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let styles = theme.styles();
+    let pct = percent.min(100);
+    let label_w = (label.chars().count() as u16 + 1).min(area.width);
+    let pct_w = 5u16.min(area.width.saturating_sub(label_w));
+    let bar_w = area.width.saturating_sub(label_w + pct_w);
+    let filled = (bar_w as u32 * pct as u32 / 100) as u16;
+
+    let mut spans = vec![Span::styled(
+        format!("{label} "),
+        styles.palette_item.add_modifier(Modifier::DIM),
+    )];
+    if bar_w > 0 {
+        spans.push(Span::styled("█".repeat(filled as usize), fill));
+        spans.push(Span::styled(
+            "░".repeat((bar_w - filled) as usize),
+            styles.palette_border.add_modifier(Modifier::DIM),
+        ));
+    }
+    spans.push(Span::styled(format!("{pct:>3}% "), styles.palette_item));
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
 /// Draw the status bar: a mode indicator (`TERMINAL` or `COMMAND`) followed by

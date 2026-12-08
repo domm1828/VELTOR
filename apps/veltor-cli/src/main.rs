@@ -937,6 +937,12 @@ struct App {
     /// overlay's clickable list rows (item `i` at `y + i`). Updated each frame.
     tabs_geom: std::cell::Cell<Option<Rect>>,
     click_body: std::cell::Cell<Option<Rect>>,
+    /// A periodic local metrics snapshot for the dashboard monitor panel.
+    dash_monitor: Option<veltor_monitor::LocalReport>,
+    dash_monitor_at: std::time::Instant,
+    /// The terminal panel's inner screen size (cols, rows) from the last frame,
+    /// so the PTY can be resized to the panel rather than the whole window.
+    term_screen: std::cell::Cell<Option<(u16, u16)>>,
     /// Configured external Git tool (empty = auto-detect), from the TOML config.
     git_tool_pref: String,
     /// A pending request to suspend the TUI and run a process (name + command).
@@ -1003,7 +1009,8 @@ impl App {
             palette,
             theme,
             overlay: Overlay::None,
-            explorer: None,
+            // Opened once so the dashboard's explorer panel has a tree to show.
+            explorer: Explorer::open().ok(),
             git: None,
             editor: None,
             monitor: None,
@@ -1037,6 +1044,9 @@ impl App {
             theme_original: theme,
             tabs_geom: std::cell::Cell::new(None),
             click_body: std::cell::Cell::new(None),
+            dash_monitor: None,
+            dash_monitor_at: std::time::Instant::now(),
+            term_screen: std::cell::Cell::new(None),
             git_tool_pref,
             pending_launch: None,
             session_location: SessionLocation::Local,
@@ -1069,6 +1079,10 @@ impl App {
             self.sync_session_tasks();
             // Refresh the status-bar git context on its timer.
             self.poll_context_refresh();
+            // Refresh the dashboard's local metrics snapshot on its interval.
+            self.poll_dash_monitor();
+            // Keep the PTY sized to the terminal panel (not the whole window).
+            self.sync_term_size()?;
 
             terminal.draw(|frame| self.draw(frame))?;
 
@@ -1929,68 +1943,9 @@ impl App {
             self.draw_editor(frame, area);
             return;
         }
-        let [tabs_area, term_area, status_area] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Min(0),
-            Constraint::Length(1),
-        ])
-        .areas(area);
-
-        // The top bar: session tabs on the left, a permanent local/remote
-        // indicator on the right (highlighted when the session is remote).
-        let indicator = self.session_location.indicator();
-        let ind_width = (indicator.chars().count() as u16 + 2).min(tabs_area.width);
-        let [tabs_left, ind_area] =
-            Layout::horizontal([Constraint::Min(0), Constraint::Length(ind_width)])
-                .areas(tabs_area);
-        let labels = self.sessions.labels();
-        self.tabs_geom.set(Some(tabs_left));
-        veltor_ui::render_tabs(
-            frame,
-            tabs_left,
-            &labels,
-            self.sessions.active_index(),
-            self.theme,
-        );
-        let styles = self.theme.styles();
-        let ind_style = if self.session_location.is_remote() {
-            styles.warning
-        } else {
-            styles.status_bar
-        };
-        frame.render_widget(
-            Paragraph::new(format!(" {indicator} ")).style(ind_style),
-            ind_area,
-        );
-
-        if let Some(session) = self.sessions.active() {
-            veltor_ui::render_screen(frame, term_area, session.screen());
-        }
-
-        // Bottom bar: mode + hint on the left, and the cwd/git context on the
-        // right (mirrors the local/remote indicator in the top bar).
-        let hint = self.status_hint();
-        let ctx = self.context_segment();
-        if ctx.is_empty() {
-            veltor_ui::render_status_bar(frame, status_area, self.router.mode(), self.theme, &hint);
-        } else {
-            let ctx_w = (ctx.chars().count() as u16).min(status_area.width.saturating_sub(12));
-            let [bar_area, ctx_area] =
-                Layout::horizontal([Constraint::Min(0), Constraint::Length(ctx_w)])
-                    .areas(status_area);
-            veltor_ui::render_status_bar(frame, bar_area, self.router.mode(), self.theme, &hint);
-            let cstyle = if self.ctx_dirty {
-                styles.warning
-            } else {
-                styles.status_bar
-            };
-            frame.render_widget(
-                Paragraph::new(ctx)
-                    .style(cstyle)
-                    .alignment(Alignment::Right),
-                ctx_area,
-            );
-        }
+        // The dashboard is the default backdrop (a tiled mosaic with the
+        // terminal as one panel); overlays and the which-key popup draw on top.
+        self.draw_dashboard(frame, area);
 
         match self.overlay {
             Overlay::Palette => {
@@ -2017,6 +1972,294 @@ impl App {
         // actions available for the next keystroke.
         if self.overlay == Overlay::None && self.router.mode() == InputMode::Command {
             self.draw_which_key(frame, area);
+        }
+    }
+
+    /// Draw the default dashboard: a header, a tiled body (explorer + git on
+    /// the left; editor, a monitor/agents row, and the live terminal on the
+    /// right) and a footer. Overlays (Ctrl+G) draw on top as "focus" views.
+    fn draw_dashboard(&self, frame: &mut Frame, area: Rect) {
+        let styles = self.theme.styles();
+        let [header, body, footer] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Min(0),
+            Constraint::Length(1),
+        ])
+        .areas(area);
+
+        self.draw_dash_header(frame, header);
+
+        let [left, right] =
+            Layout::horizontal([Constraint::Length(30), Constraint::Min(0)]).areas(body);
+        let [explorer_a, git_a] =
+            Layout::vertical([Constraint::Min(0), Constraint::Length(6)]).areas(left);
+        let [editor_a, mid_a, term_a] = Layout::vertical([
+            Constraint::Percentage(42),
+            Constraint::Length(8),
+            Constraint::Min(6),
+        ])
+        .areas(right);
+        let [monitor_a, agents_a] =
+            Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
+                .areas(mid_a);
+
+        self.draw_dash_explorer(frame, explorer_a);
+        self.draw_dash_git(frame, git_a);
+        self.draw_dash_editor(frame, editor_a);
+        self.draw_dash_monitor(frame, monitor_a);
+        self.draw_dash_agents(frame, agents_a);
+        self.draw_dash_terminal(frame, term_a);
+
+        // Footer: mode + hint on the left, cwd/git context on the right.
+        let hint = self.status_hint();
+        let ctx = self.context_segment();
+        if ctx.is_empty() {
+            veltor_ui::render_status_bar(frame, footer, self.router.mode(), self.theme, &hint);
+        } else {
+            let ctx_w = (ctx.chars().count() as u16).min(footer.width.saturating_sub(12));
+            let [bar_area, ctx_area] =
+                Layout::horizontal([Constraint::Min(0), Constraint::Length(ctx_w)]).areas(footer);
+            veltor_ui::render_status_bar(frame, bar_area, self.router.mode(), self.theme, &hint);
+            let cstyle = if self.ctx_dirty {
+                styles.warning
+            } else {
+                styles.status_bar
+            };
+            frame.render_widget(
+                Paragraph::new(ctx)
+                    .style(cstyle)
+                    .alignment(Alignment::Right),
+                ctx_area,
+            );
+        }
+    }
+
+    /// The dashboard header line: `VELTOR` wordmark, workspace, a local/remote
+    /// badge on the left; the command prefix hint and an AI-approvals badge on
+    /// the right.
+    fn draw_dash_header(&self, frame: &mut Frame, area: Rect) {
+        let styles = self.theme.styles();
+        frame.render_widget(Paragraph::new("").style(styles.status_bar), area);
+
+        let workspace = self
+            .ctx_cwd
+            .rsplit(['\\', '/'])
+            .find(|s| !s.is_empty())
+            .unwrap_or("workspace");
+        let loc = self.session_location.indicator();
+        let loc_style = if self.session_location.is_remote() {
+            styles.warning.add_modifier(Modifier::BOLD)
+        } else {
+            styles.palette_selected
+        };
+        let left = Line::from(vec![
+            Span::styled(
+                " VELTOR ",
+                styles.palette_match.add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("workspace: {workspace}  "),
+                styles.status_bar.add_modifier(Modifier::DIM),
+            ),
+            Span::styled(format!(" {loc} "), loc_style),
+        ]);
+
+        let pending = self.approvals.pending_count();
+        let mut right = vec![Span::styled(
+            "Ctrl+G prefijo  ",
+            styles.status_bar.add_modifier(Modifier::DIM),
+        )];
+        if pending > 0 {
+            right.push(Span::styled(
+                format!(
+                    " IA · {pending} aprobación{} ",
+                    if pending == 1 { "" } else { "es" }
+                ),
+                styles.warning.add_modifier(Modifier::BOLD),
+            ));
+        }
+        let right = Line::from(right);
+        let right_w = (right.width() as u16).min(area.width);
+        let [left_a, right_a] =
+            Layout::horizontal([Constraint::Min(0), Constraint::Length(right_w)]).areas(area);
+        frame.render_widget(Paragraph::new(left).style(styles.status_bar), left_a);
+        frame.render_widget(
+            Paragraph::new(right)
+                .style(styles.status_bar)
+                .alignment(Alignment::Right),
+            right_a,
+        );
+    }
+
+    fn draw_dash_explorer(&self, frame: &mut Frame, area: Rect) {
+        let block = veltor_ui::panel_block(self.theme, "EXPLORADOR", false);
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        let styles = self.theme.styles();
+        match self.explorer.as_ref() {
+            Some(explorer) if !explorer.entries.is_empty() => {
+                let items: Vec<ListItem> = explorer
+                    .entries
+                    .iter()
+                    .map(|e| {
+                        let marker = if e.is_dir { "▸ " } else { "  " };
+                        let suffix = if e.is_dir { "/" } else { "" };
+                        ListItem::new(format!("{marker}{}{suffix}", e.name))
+                    })
+                    .collect();
+                let list = List::new(items)
+                    .style(styles.palette_item)
+                    .highlight_style(styles.palette_selected.add_modifier(Modifier::BOLD));
+                let mut state = ListState::default();
+                state.select(Some(explorer.selected));
+                frame.render_stateful_widget(list, inner, &mut state);
+            }
+            _ => frame.render_widget(
+                Paragraph::new("Ctrl+G e para explorar")
+                    .style(styles.palette_item.add_modifier(Modifier::DIM)),
+                inner,
+            ),
+        }
+    }
+
+    fn draw_dash_git(&self, frame: &mut Frame, area: Rect) {
+        let branch = self.ctx_branch.as_deref().unwrap_or("—");
+        let block = veltor_ui::panel_block(self.theme, &format!("GIT · {branch}"), false);
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        let styles = self.theme.styles();
+        let line = if self.ctx_branch.is_none() {
+            Line::from(Span::styled(
+                "sin repositorio",
+                styles.palette_item.add_modifier(Modifier::DIM),
+            ))
+        } else if self.ctx_dirty {
+            Line::from(Span::styled("● cambios sin confirmar", styles.warning))
+        } else {
+            Line::from(Span::styled(
+                "✔ limpio",
+                styles.palette_item.add_modifier(Modifier::DIM),
+            ))
+        };
+        frame.render_widget(
+            Paragraph::new(vec![
+                line,
+                Line::from(Span::styled(
+                    "Ctrl+G g para ver cambios",
+                    styles.palette_item.add_modifier(Modifier::DIM),
+                )),
+            ]),
+            inner,
+        );
+    }
+
+    fn draw_dash_editor(&self, frame: &mut Frame, area: Rect) {
+        if self.editor.is_some() {
+            let block = veltor_ui::panel_block(self.theme, "EDITOR", false);
+            let inner = block.inner(area);
+            frame.render_widget(block, area);
+            self.draw_editor(frame, inner);
+            return;
+        }
+        let block = veltor_ui::panel_block(self.theme, "EDITOR", false);
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        veltor_ui::render_empty_state(
+            frame,
+            inner,
+            self.theme,
+            "abrí un archivo desde el explorador (Ctrl+G e)",
+        );
+    }
+
+    fn draw_dash_monitor(&self, frame: &mut Frame, area: Rect) {
+        let block = veltor_ui::panel_block(self.theme, "MONITOR · local", false);
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        let styles = self.theme.styles();
+        let Some(report) = self.dash_monitor.as_ref() else {
+            frame.render_widget(
+                Paragraph::new("muestreando…")
+                    .style(styles.palette_item.add_modifier(Modifier::DIM)),
+                inner,
+            );
+            return;
+        };
+        let cpu = report.cpu.global_percent.unwrap_or(0.0).round() as u16;
+        let ram = pct(report.memory.used_bytes, report.memory.total_bytes);
+        let disk = report
+            .disks
+            .first()
+            .map(|d| pct(d.used_bytes(), d.total_bytes))
+            .unwrap_or(0);
+        let rows = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+        ])
+        .split(inner);
+        veltor_ui::render_hgauge(
+            frame,
+            rows[0],
+            self.theme,
+            "CPU ",
+            cpu,
+            styles.palette_match,
+        );
+        veltor_ui::render_hgauge(
+            frame,
+            rows[1],
+            self.theme,
+            "RAM ",
+            ram,
+            styles.palette_selected,
+        );
+        veltor_ui::render_hgauge(frame, rows[2], self.theme, "Disk", disk, styles.warning);
+    }
+
+    fn draw_dash_agents(&self, frame: &mut Frame, area: Rect) {
+        let block = veltor_ui::panel_block(self.theme, "AGENTES", false);
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        let styles = self.theme.styles();
+        let pending = self.approvals.pending_count();
+        let mut lines = Vec::new();
+        if pending > 0 {
+            lines.push(Line::from(Span::styled(
+                format!("● {pending} aprobación(es) pendiente(s)"),
+                styles.warning.add_modifier(Modifier::BOLD),
+            )));
+        }
+        lines.push(Line::from(Span::styled(
+            "Ctrl+G a para la cola de agentes",
+            styles.palette_item.add_modifier(Modifier::DIM),
+        )));
+        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+    }
+
+    fn draw_dash_terminal(&self, frame: &mut Frame, area: Rect) {
+        let shell = self.session_location.indicator();
+        let block = veltor_ui::panel_block(self.theme, &format!("TERMINAL · {shell}"), true);
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        if inner.height == 0 {
+            return;
+        }
+        let [tabs_a, screen_a] =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(inner);
+        self.term_screen
+            .set(Some((screen_a.width.max(1), screen_a.height.max(1))));
+        let labels = self.sessions.labels();
+        self.tabs_geom.set(Some(tabs_a));
+        veltor_ui::render_tabs(
+            frame,
+            tabs_a,
+            &labels,
+            self.sessions.active_index(),
+            self.theme,
+        );
+        if let Some(session) = self.sessions.active() {
+            veltor_ui::render_screen(frame, screen_a, session.screen());
         }
     }
 
@@ -2262,6 +2505,30 @@ impl App {
                 panel.refresh();
             }
         }
+    }
+
+    /// Refresh the dashboard's local metrics snapshot every ~2s (CPU sampling
+    /// briefly blocks, so it is throttled and runs from the loop, not the draw).
+    fn poll_dash_monitor(&mut self) {
+        if self.dash_monitor.is_some()
+            && self.dash_monitor_at.elapsed() < Duration::from_millis(2000)
+        {
+            return;
+        }
+        self.dash_monitor = Some(veltor_monitor::collect_local());
+        self.dash_monitor_at = std::time::Instant::now();
+    }
+
+    /// Resize the PTY to match the terminal panel's inner area when it changes,
+    /// so the shell wraps to the visible viewport rather than the whole window.
+    fn sync_term_size(&mut self) -> Result<()> {
+        if let Some((cols, rows)) = self.term_screen.get() {
+            if (cols, rows) != self.size {
+                self.size = (cols, rows);
+                self.sessions.resize_all(rows, cols)?;
+            }
+        }
+        Ok(())
     }
 
     fn on_monitor_key(&mut self, key: KeyEvent) {
@@ -4219,6 +4486,14 @@ fn prompt_env(tool: &str) -> Vec<(String, String)> {
     } else {
         vec![("VELTOR_PROMPT".to_owned(), tool.to_owned())]
     }
+}
+
+/// `used`/`total` as a 0..=100 percentage, saturating and dividing safely.
+fn pct(used: u64, total: u64) -> u16 {
+    if total == 0 {
+        return 0;
+    }
+    ((used.min(total) as u128 * 100 / total as u128) as u16).min(100)
 }
 
 fn palette_items(keymap: &veltor_ui::input::Keymap) -> Vec<PaletteItem> {

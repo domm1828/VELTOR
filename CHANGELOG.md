@@ -21,9 +21,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   a left column (explorer + git summary), a center editor area, a monitor/agents
   row and the live terminal as a panel, plus a footer. Panels use rounded themed
   borders; the terminal panel is sized to its area (the PTY resizes to the panel,
-  not the whole window) and stays the focused/interactive pane, while Ctrl+G
-  overlays act as full "focus" views. Added `panel_block` and `render_hgauge`
-  helpers to `veltor-ui`. First piece of Fase 9 (milestone #12).
+  not the whole window), while Ctrl+G overlays act as full "focus" views. Added
+  `panel_block` and `render_hgauge` helpers to `veltor-ui`. First piece of Fase 9
+  (milestone #12).
+- Inline panel focus in the dashboard: the terminal is focused by default (keys
+  go to the shell); `Ctrl+G e` or a click focuses the explorer panel so the
+  arrows move, Enter opens the selected file in the editor (and directories
+  descend), `o` opens it in `$EDITOR`, and Esc returns focus to the terminal.
+  The focused panel is drawn with an accent border. The command prefix (Ctrl+G)
+  and F1 stay available while a panel is focused. The monitor bars are coloured
+  by load (green/amber/red) so a near-full disk reads as a warning.
 - Optional themed shell-prompt integration in the TUI (issue #82): the "Shell
   prompt…" palette command detects installed prompt tools (starship,
   oh-my-posh) and lets you opt one in (or "Off"); the choice is persisted and

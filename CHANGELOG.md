@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+- Blank terminal pane on Windows (issue #91): the TUI showed no shell prompt or
+  command output because Windows ConPTY emits a cursor-position report request
+  (`CSI 6 n`) at startup and blocks until the host answers. `pump` now answers
+  terminal queries — cursor position (`CSI 6 n`), status (`CSI 5 n`) and primary
+  Device Attributes (`CSI c`) — so the shell draws normally. Linux/macOS are
+  unaffected.
+
 ### Added
 - Optional themed shell-prompt integration in the TUI (issue #82): the "Shell
   prompt…" palette command detects installed prompt tools (starship,

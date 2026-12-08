@@ -20,8 +20,8 @@ mod error;
 use std::path::Path;
 
 use git2::{
-    build::CheckoutBuilder, BranchType, DiffFormat, DiffOptions, ErrorCode, ObjectType, Repository,
-    Signature, Sort, StashFlags, Status, StatusOptions,
+    build::CheckoutBuilder, BranchType, Diff, DiffFormat, DiffOptions, ErrorCode, ObjectType,
+    Repository, Signature, Sort, StashFlags, Status, StatusOptions,
 };
 
 pub use delegate::{find_git_tool, GitTool, ToolSearch, DEFAULT_GIT_TOOLS};
@@ -198,20 +198,32 @@ impl Repo {
             self.inner.diff_index_to_workdir(None, Some(&mut opts))?
         };
 
-        let mut patch = String::new();
-        diff.print(DiffFormat::Patch, |_delta, _hunk, line| {
-            let origin = line.origin();
-            if matches!(origin, '+' | '-' | ' ') {
-                patch.push(origin);
-            }
-            patch.push_str(&String::from_utf8_lossy(line.content()));
-            true
-        })?;
-
         Ok(FileDiff {
             path: rel.to_string_lossy().into_owned(),
             staged,
-            patch,
+            patch: patch_text(&diff)?,
+        })
+    }
+
+    /// Unified diff of the working-tree version of `rel` against its committed
+    /// (`HEAD`) version — every uncommitted change, staged or not. This is what
+    /// an editor gutter wants: lines that differ from the last commit. Empty
+    /// when the file matches `HEAD`; on an unborn `HEAD` every present line
+    /// shows as an addition.
+    pub fn diff_file_vs_head(&self, rel: &Path) -> Result<FileDiff, GitError> {
+        let mut opts = DiffOptions::new();
+        opts.pathspec(rel);
+        let head_tree = match self.inner.head() {
+            Ok(head) => Some(head.peel_to_tree()?),
+            Err(_) => None,
+        };
+        let diff = self
+            .inner
+            .diff_tree_to_workdir(head_tree.as_ref(), Some(&mut opts))?;
+        Ok(FileDiff {
+            path: rel.to_string_lossy().into_owned(),
+            staged: false,
+            patch: patch_text(&diff)?,
         })
     }
 
@@ -397,6 +409,21 @@ impl Repo {
     }
 }
 
+/// Render a [`Diff`] as unified-diff text, prefixing content lines with their
+/// origin (`+`, `-` or space) as `git` does. Shared by the diff helpers.
+fn patch_text(diff: &Diff) -> Result<String, GitError> {
+    let mut patch = String::new();
+    diff.print(DiffFormat::Patch, |_delta, _hunk, line| {
+        let origin = line.origin();
+        if matches!(origin, '+' | '-' | ' ') {
+            patch.push(origin);
+        }
+        patch.push_str(&String::from_utf8_lossy(line.content()));
+        true
+    })?;
+    Ok(patch)
+}
+
 /// Whether `path` is inside a Git repository.
 pub fn is_repository(path: &Path) -> bool {
     Repository::discover(path).is_ok()
@@ -506,6 +533,37 @@ mod tests {
         let st = repo.status().unwrap();
         assert!(st.staged.is_empty(), "staged: {:?}", st.staged);
         assert!(st.modified.iter().any(|p| p == "a.txt"));
+    }
+
+    #[test]
+    fn diff_vs_head_covers_staged_and_unstaged_changes() {
+        let fx = Fixture::new();
+        let repo = fx.repo();
+
+        // No change: the diff against HEAD is empty.
+        let clean = repo.diff_file_vs_head(Path::new("a.txt")).unwrap();
+        assert!(
+            clean.patch.is_empty(),
+            "expected empty, got:\n{}",
+            clean.patch
+        );
+
+        // Modify and stage the file. The unstaged (workdir-vs-index) diff is now
+        // empty, but the diff against HEAD must still show the change.
+        fx.write("a.txt", "line one\nline two\n");
+        repo.stage(Path::new("a.txt")).unwrap();
+        let unstaged = repo.diff_file(Path::new("a.txt"), false).unwrap();
+        assert!(
+            !unstaged.patch.contains("+line two"),
+            "staged change should not appear in the unstaged diff:\n{}",
+            unstaged.patch
+        );
+        let vs_head = repo.diff_file_vs_head(Path::new("a.txt")).unwrap();
+        assert!(
+            vs_head.patch.contains("+line two"),
+            "diff vs HEAD should show the staged change:\n{}",
+            vs_head.patch
+        );
     }
 
     #[test]

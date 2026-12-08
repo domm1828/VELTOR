@@ -994,6 +994,11 @@ struct App {
     editor_panel_geom: std::cell::Cell<Option<Rect>>,
     git_panel_geom: std::cell::Cell<Option<Rect>>,
     monitor_panel_geom: std::cell::Cell<Option<Rect>>,
+    /// Editor gutter diff markers (0-based new-file line → mark) for the active
+    /// tab, and the path they were computed for. Refreshed on the context timer
+    /// and after a save, so the gutter tracks changes against `HEAD`.
+    editor_diff: std::collections::BTreeMap<usize, DiffMark>,
+    editor_diff_path: Option<std::path::PathBuf>,
     /// The last left click (col, row, time), to detect double-clicks.
     last_click: Option<(u16, u16, std::time::Instant)>,
     /// Configured external Git tool (empty = auto-detect), from the TOML config.
@@ -1107,6 +1112,8 @@ impl App {
             editor_panel_geom: std::cell::Cell::new(None),
             git_panel_geom: std::cell::Cell::new(None),
             monitor_panel_geom: std::cell::Cell::new(None),
+            editor_diff: std::collections::BTreeMap::new(),
+            editor_diff_path: None,
             last_click: None,
             git_tool_pref,
             pending_launch: None,
@@ -2039,6 +2046,7 @@ impl App {
                 self.overlay = Overlay::None;
                 self.dash_focus = DashFocus::Editor;
                 self.hint = "editar · Ctrl+S guardar · Ctrl+Q cerrar · Esc al terminal".to_owned();
+                self.refresh_editor_diff();
             }
             Err(err) => self.hint = format!("Editor: {err}"),
         }
@@ -2093,6 +2101,8 @@ impl App {
                     if let Some(e) = self.editor.as_mut() {
                         e.save();
                     }
+                    // The gutter tracks changes vs HEAD; a save moves that line.
+                    self.refresh_editor_diff();
                 }
                 KeyCode::Char('q') => self.close_editor(),
                 KeyCode::Char('l') => {
@@ -2122,11 +2132,13 @@ impl App {
                     if let Some(e) = self.editor.as_mut() {
                         e.next_tab();
                     }
+                    self.refresh_editor_diff();
                 }
                 KeyCode::Left => {
                     if let Some(e) = self.editor.as_mut() {
                         e.prev_tab();
                     }
+                    self.refresh_editor_diff();
                 }
                 // Close the active tab, or the editor if it was the last one.
                 KeyCode::Char('w') => {
@@ -2134,6 +2146,7 @@ impl App {
                     if empty {
                         self.close_editor();
                     }
+                    self.refresh_editor_diff();
                 }
                 // Copy the current line to the clipboard.
                 KeyCode::Char('c') => {
@@ -2654,30 +2667,30 @@ impl App {
         let styles = self.theme.styles();
         let tab = editor.tab();
 
-        // A tab bar appears only when more than one file is open.
-        let tab_height = if editor.tabs.len() > 1 { 1 } else { 0 };
+        // The tab bar is always visible (there is always at least one file).
         let [tabbar, body, status] = Layout::vertical([
-            Constraint::Length(tab_height),
+            Constraint::Length(1),
             Constraint::Min(1),
             Constraint::Length(1),
         ])
         .areas(area);
 
-        if tab_height == 1 {
-            let mut chips: Vec<Span> = Vec::new();
-            for (i, t) in editor.tabs.iter().enumerate() {
-                let dirty = if t.buffer.is_dirty() { "*" } else { "" };
-                let label = format!(" {}{dirty} ", t.name());
-                let style = if i == editor.active {
-                    styles.palette_selected
-                } else {
-                    styles.palette_item
-                };
-                chips.push(Span::styled(label, style));
-                chips.push(Span::raw(" "));
-            }
-            frame.render_widget(Paragraph::new(Line::from(chips)), tabbar);
+        let mut chips: Vec<Span> = Vec::new();
+        for (i, t) in editor.tabs.iter().enumerate() {
+            let dirty = if t.buffer.is_dirty() { " ●" } else { "" };
+            let label = format!(" {}{dirty} ", t.name());
+            let style = if i == editor.active {
+                styles.palette_selected.add_modifier(Modifier::BOLD)
+            } else {
+                styles.palette_item.add_modifier(Modifier::DIM)
+            };
+            chips.push(Span::styled(label, style));
+            chips.push(Span::raw(" "));
         }
+        frame.render_widget(Paragraph::new(Line::from(chips)), tabbar);
+
+        // Diff markers apply only when the cache was computed for this file.
+        let diff_active = self.editor_diff_path.as_deref() == Some(tab.doc.path());
 
         // Highlight the whole document once, then slice spans per visible line.
         let text = tab.buffer.text();
@@ -2694,8 +2707,14 @@ impl App {
 
         let mut rendered: Vec<Line> = Vec::with_capacity(height);
         for i in top..(top + height).min(total) {
+            let mark = diff_active
+                .then(|| self.editor_diff.get(&i).copied())
+                .flatten();
             let gutter = format!("{:>num_width$} ", i + 1);
-            let mut line_spans = vec![Span::styled(gutter, styles.palette_border)];
+            let mut line_spans = vec![
+                self.diff_marker_span(mark),
+                Span::styled(gutter, styles.palette_border),
+            ];
             let line = tab.buffer.line_text(i);
             let line_start = tab.buffer.line_start_byte(i);
             line_spans.extend(highlight_line(line, line_start, &spans));
@@ -2703,17 +2722,28 @@ impl App {
         }
         frame.render_widget(Paragraph::new(rendered).style(styles.palette_item), body);
 
-        // Place the terminal cursor if it is within the visible window.
+        // Place the terminal cursor if it is within the visible window. The
+        // gutter is the diff marker (1) + the line number + a space.
         if cursor.row >= top && cursor.row < top + height {
             let cy = body.y + (cursor.row - top) as u16;
-            let gutter = num_width as u16 + 1;
+            let gutter = 1 + num_width as u16 + 1;
             let max_x = body.x + body.width.saturating_sub(1);
             let cx = (body.x + gutter + cursor.col as u16).min(max_x);
             frame.set_cursor_position(Position::new(cx, cy));
         }
 
+        // Mode chip (editor-style): FIND while searching, INSERT when the editor
+        // panel holds the keyboard, otherwise NORMAL (viewing).
+        let (mode, mode_style) = if editor.searching {
+            ("FIND", styles.warning.add_modifier(Modifier::BOLD))
+        } else if self.dash_focus == DashFocus::Editor {
+            ("INSERT", styles.palette_match.add_modifier(Modifier::BOLD))
+        } else {
+            ("NORMAL", styles.status_bar.add_modifier(Modifier::DIM))
+        };
+
         let name = tab.name();
-        let dirty = if tab.buffer.is_dirty() { "*" } else { "" };
+        let dirty = if tab.buffer.is_dirty() { " ●" } else { "" };
         let lang = match tab.lang {
             Some(Language::Rust) => "  rust",
             Some(Language::Json) => "  json",
@@ -2725,17 +2755,45 @@ impl App {
             ""
         };
         let message = if tab.message.is_empty() {
-            "Ctrl+S save · Ctrl+F find · Ctrl+Z/Y undo · Ctrl+C/V copy-line/paste · Ctrl+O open · Ctrl+←/→ tab · Esc close"
+            "Ctrl+S save · Ctrl+F find · Ctrl+Z/Y undo · Ctrl+O open · Ctrl+←/→ tab · Esc close"
                 .to_owned()
         } else {
             tab.message.clone()
         };
-        let status_line = format!(
+        let rest = format!(
             " {name}{dirty}{lang}  Ln {}, Col {}{warn}   {message}",
             cursor.row + 1,
             cursor.col + 1
         );
+        let status_line = Line::from(vec![
+            Span::styled(format!(" {mode} "), mode_style),
+            Span::styled(rest, styles.status_bar),
+        ]);
         frame.render_widget(Paragraph::new(status_line).style(styles.status_bar), status);
+    }
+
+    /// A single-column gutter marker for a line's diff state. With colour:
+    /// green/amber/red bars for added/modified/removed. Under the no-colour
+    /// theme: `+`/`~`/`-`. `None` renders a blank column.
+    fn diff_marker_span(&self, mark: Option<DiffMark>) -> Span<'static> {
+        use ratatui::style::{Color, Style};
+        let Some(mark) = mark else {
+            return Span::raw(" ");
+        };
+        if self.theme == Theme::NoColor {
+            let ch = match mark {
+                DiffMark::Added => "+",
+                DiffMark::Modified => "~",
+                DiffMark::Removed => "-",
+            };
+            return Span::styled(ch, self.theme.styles().palette_item);
+        }
+        let color = match mark {
+            DiffMark::Added => Color::Green,
+            DiffMark::Modified => Color::Yellow,
+            DiffMark::Removed => Color::Red,
+        };
+        Span::styled("▎", Style::default().fg(color))
     }
 
     /// Render the file-explorer overlay: a directory listing on the left and a
@@ -3740,6 +3798,20 @@ impl App {
             self.ctx_dirty = summary.is_dirty();
             self.ctx_git = summary;
         }
+        self.refresh_editor_diff();
+    }
+
+    /// Recompute the editor gutter diff markers for the active tab (against
+    /// `HEAD`). Cheap no-op when no file is open; clears the cache then.
+    fn refresh_editor_diff(&mut self) {
+        let Some(editor) = self.editor.as_ref() else {
+            self.editor_diff.clear();
+            self.editor_diff_path = None;
+            return;
+        };
+        let path = editor.tab().doc.path().to_path_buf();
+        self.editor_diff = editor_diff_marks(&path);
+        self.editor_diff_path = Some(path);
     }
 
     /// The right-hand status-bar segment: working directory and, inside a repo,
@@ -4894,6 +4966,110 @@ fn truncate_ellipsis(s: &str, max: usize) -> String {
     out
 }
 
+/// A per-line change marker for the editor gutter, derived from a unified diff
+/// of the working tree against `HEAD`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiffMark {
+    /// A newly added line (no counterpart in `HEAD`).
+    Added,
+    /// A line that replaced a deleted one (a `-`/`+` pair in the same run).
+    Modified,
+    /// A line adjacent to where one or more lines were deleted.
+    Removed,
+}
+
+/// Parse a unified-diff patch into per-line markers keyed by **0-based new-file
+/// line index**. `+` lines become [`DiffMark::Added`], a `+` that pairs with a
+/// preceding `-` in the same run becomes [`DiffMark::Modified`], and an
+/// unpaired `-` marks the following line as [`DiffMark::Removed`]. Lines outside
+/// the file (a deletion at end of file) simply fall past the rendered range.
+fn diff_line_marks(patch: &str) -> std::collections::BTreeMap<usize, DiffMark> {
+    let mut marks = std::collections::BTreeMap::new();
+    let mut new_line: usize = 0; // 1-based new-file line within the current hunk
+    let mut in_hunk = false;
+    let mut pending_del: usize = 0; // unpaired '-' lines in the current run
+
+    for line in patch.lines() {
+        if let Some(rest) = line.strip_prefix("@@") {
+            // "@@ -a,b +c,d @@" — take c, the hunk's first new-file line.
+            new_line = rest
+                .split_whitespace()
+                .find_map(|t| t.strip_prefix('+'))
+                .and_then(|t| t.split(',').next())
+                .and_then(|n| n.parse::<usize>().ok())
+                .unwrap_or(1);
+            in_hunk = true;
+            pending_del = 0;
+            continue;
+        }
+        if !in_hunk {
+            continue;
+        }
+        match line.chars().next() {
+            Some('+') => {
+                let mark = if pending_del > 0 {
+                    pending_del -= 1;
+                    DiffMark::Modified
+                } else {
+                    DiffMark::Added
+                };
+                marks.insert(new_line.saturating_sub(1), mark);
+                new_line += 1;
+            }
+            Some('-') => pending_del += 1,
+            Some(' ') => {
+                if pending_del > 0 {
+                    marks
+                        .entry(new_line.saturating_sub(1))
+                        .or_insert(DiffMark::Removed);
+                    pending_del = 0;
+                }
+                new_line += 1;
+            }
+            _ => {
+                // Blank line or "\ No newline…": the hunk body is over.
+                if pending_del > 0 {
+                    marks
+                        .entry(new_line.saturating_sub(1))
+                        .or_insert(DiffMark::Removed);
+                    pending_del = 0;
+                }
+                in_hunk = false;
+            }
+        }
+    }
+    if pending_del > 0 {
+        marks
+            .entry(new_line.saturating_sub(1))
+            .or_insert(DiffMark::Removed);
+    }
+    marks
+}
+
+/// Compute editor-gutter diff markers for the file at `path`: discover its
+/// repository, diff the working tree against `HEAD`, and parse the patch.
+/// Best-effort — any error (no repo, bare repo, path outside the work tree)
+/// yields no markers.
+fn editor_diff_marks(path: &std::path::Path) -> std::collections::BTreeMap<usize, DiffMark> {
+    let empty = std::collections::BTreeMap::new();
+    let Some(dir) = path.parent() else {
+        return empty;
+    };
+    let Ok(repo) = veltor_git::Repo::discover(dir) else {
+        return empty;
+    };
+    let Some(workdir) = repo.workdir().map(|w| w.to_path_buf()) else {
+        return empty;
+    };
+    let Ok(rel) = path.strip_prefix(&workdir) else {
+        return empty;
+    };
+    match repo.diff_file_vs_head(rel) {
+        Ok(d) => diff_line_marks(&d.patch),
+        Err(_) => empty,
+    }
+}
+
 /// `used`/`total` as a 0..=100 percentage, saturating and dividing safely.
 fn pct(used: u64, total: u64) -> u16 {
     if total == 0 {
@@ -5068,5 +5244,40 @@ mod tests {
             ..Default::default()
         };
         assert!(untracked.is_dirty());
+    }
+
+    #[test]
+    fn diff_marks_pure_addition() {
+        // Three lines added to an empty/short file at new-file line 1.
+        let patch = "@@ -0,0 +1,3 @@\n+alpha\n+beta\n+gamma\n";
+        let m = diff_line_marks(patch);
+        assert_eq!(m.get(&0), Some(&DiffMark::Added));
+        assert_eq!(m.get(&1), Some(&DiffMark::Added));
+        assert_eq!(m.get(&2), Some(&DiffMark::Added));
+        assert_eq!(m.len(), 3);
+    }
+
+    #[test]
+    fn diff_marks_modification_is_a_del_add_pair() {
+        // Line 2 replaced: context, then -old/+new, then context.
+        let patch = "@@ -1,3 +1,3 @@\n one\n-old two\n+new two\n three\n";
+        let m = diff_line_marks(patch);
+        assert_eq!(m.get(&1), Some(&DiffMark::Modified));
+        assert!(!m.contains_key(&0));
+        assert!(!m.contains_key(&2));
+    }
+
+    #[test]
+    fn diff_marks_deletion_marks_following_line() {
+        // Lines removed between new-file line 1 and 2.
+        let patch = "@@ -1,3 +1,1 @@\n one\n-two\n-three\n";
+        let m = diff_line_marks(patch);
+        // The unpaired deletions mark the line that follows them (index 1).
+        assert_eq!(m.get(&1), Some(&DiffMark::Removed));
+    }
+
+    #[test]
+    fn diff_marks_empty_patch_is_empty() {
+        assert!(diff_line_marks("").is_empty());
     }
 }

@@ -1315,8 +1315,12 @@ impl App {
         }
         // When the explorer panel has focus, the keyboard drives it inline
         // (nav + open) instead of going to the shell. It yields the command
-        // prefix (Ctrl+G) and F1 back to the global router.
-        if self.dash_focus == DashFocus::Explorer && self.dash_explorer_key(key) {
+        // prefix (Ctrl+G) and F1 back to the global router, and steps aside
+        // while a command prefix is pending so the next key completes it.
+        if self.dash_focus == DashFocus::Explorer
+            && self.router.mode() != InputMode::Command
+            && self.dash_explorer_key(key)
+        {
             return Ok(());
         }
         match self.router.handle(&key) {

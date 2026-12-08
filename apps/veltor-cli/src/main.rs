@@ -993,6 +993,7 @@ struct App {
     term_panel_geom: std::cell::Cell<Option<Rect>>,
     editor_panel_geom: std::cell::Cell<Option<Rect>>,
     git_panel_geom: std::cell::Cell<Option<Rect>>,
+    monitor_panel_geom: std::cell::Cell<Option<Rect>>,
     /// The last left click (col, row, time), to detect double-clicks.
     last_click: Option<(u16, u16, std::time::Instant)>,
     /// Configured external Git tool (empty = auto-detect), from the TOML config.
@@ -1105,6 +1106,7 @@ impl App {
             term_panel_geom: std::cell::Cell::new(None),
             editor_panel_geom: std::cell::Cell::new(None),
             git_panel_geom: std::cell::Cell::new(None),
+            monitor_panel_geom: std::cell::Cell::new(None),
             last_click: None,
             git_tool_pref,
             pending_launch: None,
@@ -1503,6 +1505,16 @@ impl App {
                     .is_some_and(|p| rect_contains(p, col, row))
             {
                 self.open_git();
+                return;
+            }
+            // The MONITOR summary is display-only too; clicking it opens the
+            // full monitor view (processes, network, …), like Ctrl+G m.
+            if self
+                .monitor_panel_geom
+                .get()
+                .is_some_and(|p| rect_contains(p, col, row))
+            {
+                self.open_monitor();
                 return;
             }
         }
@@ -2199,6 +2211,7 @@ impl App {
         self.term_panel_geom.set(None);
         self.editor_panel_geom.set(None);
         self.git_panel_geom.set(None);
+        self.monitor_panel_geom.set(None);
         if !veltor_ui::chrome::fits_minimum(area) {
             veltor_ui::render_too_small(frame, area, self.theme);
             return;
@@ -2486,6 +2499,7 @@ impl App {
         let block = veltor_ui::panel_block(self.theme, "MONITOR · local", false);
         let inner = block.inner(area);
         frame.render_widget(block, area);
+        self.monitor_panel_geom.set(Some(area));
         let styles = self.theme.styles();
         let Some(report) = self.dash_monitor.as_ref() else {
             frame.render_widget(
@@ -2532,6 +2546,20 @@ impl App {
             disk,
             self.gauge_style(disk),
         );
+        // A dim hint below the bars pointing at the full view (processes, net).
+        if inner.height >= 5 {
+            let hint = Rect {
+                x: inner.x,
+                y: inner.y + 4,
+                width: inner.width,
+                height: 1,
+            };
+            frame.render_widget(
+                Paragraph::new("Ctrl+G m · clic para ampliar")
+                    .style(styles.palette_item.add_modifier(Modifier::DIM)),
+                hint,
+            );
+        }
     }
 
     /// Colour a metric bar by load: green under 70%, amber under 90%, red above

@@ -42,6 +42,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   plus the number of local branches, all read from `veltor-git` and refreshed on
   the status-bar timer. Clicking the panel opens the full changes view (the same
   as `Ctrl+G g`).
+- Monitor panel opens the full view on click (issue #96): the dashboard MONITOR
+  summary (CPU/RAM/Disk bars with threshold colours, already in #93) now carries
+  a dim `Ctrl+G m · clic para ampliar` hint, and clicking it opens the full
+  monitor overlay (processes, network, …), matching the explorer/git panels.
 - Optional themed shell-prompt integration in the TUI (issue #82): the "Shell
   prompt…" palette command detects installed prompt tools (starship,
   oh-my-posh) and lets you opt one in (or "Off"); the choice is persisted and

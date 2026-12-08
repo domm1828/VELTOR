@@ -26,11 +26,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (milestone #12).
 - Inline panel focus in the dashboard: the terminal is focused by default (keys
   go to the shell); `Ctrl+G e` or a click focuses the explorer panel so the
-  arrows move, Enter opens the selected file in the editor (and directories
-  descend), `o` opens it in `$EDITOR`, and Esc returns focus to the terminal.
-  The focused panel is drawn with an accent border. The command prefix (Ctrl+G)
-  and F1 stay available while a panel is focused. The monitor bars are coloured
-  by load (green/amber/red) so a near-full disk reads as a warning.
+  arrows move, `o` opens the selection in `$EDITOR`, and Esc returns focus to
+  the terminal. Enter in the explorer, or a **double-click** on a file, opens it
+  **inline in the right-hand editor panel** and focuses it, so it can be edited
+  there (Ctrl+S save, Ctrl+Q close, Esc back to the terminal) without leaving
+  the dashboard; directories descend. Clicking the editor or terminal panel
+  focuses it. The focused panel is drawn with an accent border, and the command
+  prefix (Ctrl+G) and F1 stay available while a panel is focused. The monitor
+  bars are coloured by load (green/amber/red) so a near-full disk reads as a
+  warning.
 - Optional themed shell-prompt integration in the TUI (issue #82): the "Shell
   prompt…" palette command detects installed prompt tools (starship,
   oh-my-posh) and lets you opt one in (or "Off"); the choice is persisted and

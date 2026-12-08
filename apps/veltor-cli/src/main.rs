@@ -842,6 +842,7 @@ enum TabHit {
 enum DashFocus {
     Terminal,
     Explorer,
+    Editor,
 }
 
 /// What, if anything, is overlaid on top of the panels.
@@ -959,6 +960,9 @@ struct App {
     ex_panel_geom: std::cell::Cell<Option<Rect>>,
     ex_list_geom: std::cell::Cell<Option<Rect>>,
     term_panel_geom: std::cell::Cell<Option<Rect>>,
+    editor_panel_geom: std::cell::Cell<Option<Rect>>,
+    /// The last left click (col, row, time), to detect double-clicks.
+    last_click: Option<(u16, u16, std::time::Instant)>,
     /// Configured external Git tool (empty = auto-detect), from the TOML config.
     git_tool_pref: String,
     /// A pending request to suspend the TUI and run a process (name + command).
@@ -1067,6 +1071,8 @@ impl App {
             ex_panel_geom: std::cell::Cell::new(None),
             ex_list_geom: std::cell::Cell::new(None),
             term_panel_geom: std::cell::Cell::new(None),
+            editor_panel_geom: std::cell::Cell::new(None),
+            last_click: None,
             git_tool_pref,
             pending_launch: None,
             session_location: SessionLocation::Local,
@@ -1323,6 +1329,16 @@ impl App {
         {
             return Ok(());
         }
+        // When the editor panel has focus, the keyboard edits it inline. Esc
+        // returns focus to the terminal (the file stays open); the command
+        // prefix (Ctrl+G) still falls through to the global router.
+        if self.dash_focus == DashFocus::Editor
+            && self.overlay == Overlay::None
+            && self.router.mode() != InputMode::Command
+            && self.dash_editor_key(key)
+        {
+            return Ok(());
+        }
         match self.router.handle(&key) {
             Routed::Forward => {
                 if let Some(bytes) = encode_key(&key) {
@@ -1375,6 +1391,14 @@ impl App {
     }
 
     fn on_mouse_click(&mut self, col: u16, row: u16, middle: bool) {
+        // Detect a left double-click on the same row within 400ms.
+        let now = std::time::Instant::now();
+        let double = !middle
+            && self
+                .last_click
+                .is_some_and(|(_, r, t)| r == row && now.duration_since(t) < DOUBLE_CLICK);
+        self.last_click = (!middle).then_some((col, row, now));
+
         // Tab bar: only when no overlay is covering it.
         if self.overlay == Overlay::None {
             if let Some(bar) = self.tabs_geom.get() {
@@ -1392,8 +1416,9 @@ impl App {
                     return;
                 }
             }
-            // Click a dashboard panel to focus it: the explorer (and select the
-            // clicked row), or the terminal.
+            // Click a dashboard panel to focus it. In the explorer a single
+            // click selects the row; a double-click opens it (file → editor,
+            // directory → descend). Clicking the editor or terminal focuses it.
             if self
                 .ex_panel_geom
                 .get()
@@ -1408,8 +1433,24 @@ impl App {
                                 e.selected = rel;
                             }
                         }
+                        if double {
+                            if let Some(path) = self.explorer_selected_file() {
+                                self.open_editor_inline(&path);
+                            } else if let Some(e) = self.explorer.as_mut() {
+                                e.activate();
+                            }
+                        }
                     }
                 }
+                return;
+            }
+            if self.editor.is_some()
+                && self
+                    .editor_panel_geom
+                    .get()
+                    .is_some_and(|p| rect_contains(p, col, row))
+            {
+                self.dash_focus = DashFocus::Editor;
                 return;
             }
             if self
@@ -1762,11 +1803,11 @@ impl App {
                     e.ascend();
                 }
             }
-            // Enter opens a file in the editor (full-screen focus view) or
+            // Enter opens a file inline in the right-hand editor panel, or
             // descends into a directory.
             KeyCode::Enter => {
                 if let Some(path) = self.explorer_selected_file() {
-                    self.open_editor(&path);
+                    self.open_editor_inline(&path);
                 } else if let Some(e) = self.explorer.as_mut() {
                     e.activate();
                 }
@@ -1778,6 +1819,31 @@ impl App {
                 }
             }
             _ => {}
+        }
+        true
+    }
+
+    /// Drive the inline editor panel while it has focus. Returns `true` when the
+    /// key was consumed; `false` for the command prefix (Ctrl+G), which falls
+    /// through to the global router. Esc returns focus to the terminal without
+    /// closing the file (a search in progress is cancelled instead).
+    fn dash_editor_key(&mut self, key: KeyEvent) -> bool {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if ctrl && matches!(key.code, KeyCode::Char('g') | KeyCode::Char('G')) {
+            return false;
+        }
+        if self.editor.is_none() {
+            self.dash_focus = DashFocus::Terminal;
+            return false;
+        }
+        if key.code == KeyCode::Esc && !ctrl && !self.editor.as_ref().is_some_and(|e| e.searching) {
+            self.dash_focus = DashFocus::Terminal;
+            self.hint = self.tr.t("hint.default").to_owned();
+            return true;
+        }
+        self.on_editor_key(key);
+        if self.editor.is_none() {
+            self.dash_focus = DashFocus::Terminal;
         }
         true
     }
@@ -1882,6 +1948,25 @@ impl App {
                 // after opening a file.
                 self.overlay = Overlay::Editor;
                 self.hint = self.tr.t("hint.default").to_owned();
+            }
+            Err(err) => self.hint = format!("Editor: {err}"),
+        }
+    }
+
+    /// Open `path` in the built-in editor *inline* in the dashboard's right-hand
+    /// EDITOR panel and focus it, so the file can be edited there without the
+    /// terminal losing its place. A new tab if the editor is already open.
+    fn open_editor_inline(&mut self, path: &Path) {
+        let result = if let Some(editor) = self.editor.as_mut() {
+            editor.add_tab(path)
+        } else {
+            Editor::open(path).map(|editor| self.editor = Some(editor))
+        };
+        match result {
+            Ok(()) => {
+                self.overlay = Overlay::None;
+                self.dash_focus = DashFocus::Editor;
+                self.hint = "editar · Ctrl+S guardar · Ctrl+Q cerrar · Esc al terminal".to_owned();
             }
             Err(err) => self.hint = format!("Editor: {err}"),
         }
@@ -2068,6 +2153,7 @@ impl App {
         self.ex_panel_geom.set(None);
         self.ex_list_geom.set(None);
         self.term_panel_geom.set(None);
+        self.editor_panel_geom.set(None);
         if !veltor_ui::chrome::fits_minimum(area) {
             veltor_ui::render_too_small(frame, area, self.theme);
             return;
@@ -2296,22 +2382,21 @@ impl App {
     }
 
     fn draw_dash_editor(&self, frame: &mut Frame, area: Rect) {
-        if self.editor.is_some() {
-            let block = veltor_ui::panel_block(self.theme, "EDITOR", false);
-            let inner = block.inner(area);
-            frame.render_widget(block, area);
-            self.draw_editor(frame, inner);
-            return;
-        }
-        let block = veltor_ui::panel_block(self.theme, "EDITOR", false);
+        let focused = self.dash_focus == DashFocus::Editor;
+        let block = veltor_ui::panel_block(self.theme, "EDITOR", focused);
         let inner = block.inner(area);
         frame.render_widget(block, area);
-        veltor_ui::render_empty_state(
-            frame,
-            inner,
-            self.theme,
-            "abrí un archivo desde el explorador (Ctrl+G e)",
-        );
+        self.editor_panel_geom.set(Some(area));
+        if self.editor.is_some() {
+            self.draw_editor(frame, inner);
+        } else {
+            veltor_ui::render_empty_state(
+                frame,
+                inner,
+                self.theme,
+                "doble-clic un archivo del explorador (o Enter) para editar",
+            );
+        }
     }
 
     fn draw_dash_monitor(&self, frame: &mut Frame, area: Rect) {
@@ -4656,6 +4741,9 @@ fn prompt_env(tool: &str) -> Vec<(String, String)> {
         vec![("VELTOR_PROMPT".to_owned(), tool.to_owned())]
     }
 }
+
+/// Maximum gap between two clicks on the same row to count as a double-click.
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
 /// Whether the cell at (`col`, `row`) falls inside `r`.
 fn rect_contains(r: Rect, col: u16, row: u16) -> bool {

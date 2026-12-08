@@ -511,14 +511,42 @@ fn shorten_path(p: &std::path::Path) -> String {
 
 /// Read the git branch and dirty state for a directory. Best-effort: not a repo
 /// (or any error) yields `(None, false)`.
-fn read_git_context(cwd: &std::path::Path) -> (Option<String>, bool) {
-    match veltor_git::Repo::discover(cwd).and_then(|r| r.status()) {
-        Ok(st) => {
-            let dirty =
-                !st.staged.is_empty() || !st.modified.is_empty() || !st.untracked.is_empty();
-            (st.branch, dirty)
-        }
-        Err(_) => (None, false),
+/// A compact working-tree summary for the dashboard GIT panel and the
+/// status-bar context: the current branch, staged / modified / untracked
+/// counts, and the number of local branches. Outside a repository every field
+/// is empty (`branch` is `None`).
+#[derive(Debug, Clone, Default)]
+struct GitSummary {
+    branch: Option<String>,
+    staged: usize,
+    modified: usize,
+    untracked: usize,
+    branches: usize,
+}
+
+impl GitSummary {
+    /// Whether the working tree has any staged, modified or untracked change.
+    fn is_dirty(&self) -> bool {
+        self.staged > 0 || self.modified > 0 || self.untracked > 0
+    }
+}
+
+/// Read a [`GitSummary`] for the repository containing `cwd`. Best-effort: a
+/// missing repository or any libgit2 error yields the default (empty) summary.
+fn read_git_summary(cwd: &std::path::Path) -> GitSummary {
+    let Ok(repo) = veltor_git::Repo::discover(cwd) else {
+        return GitSummary::default();
+    };
+    let Ok(st) = repo.status() else {
+        return GitSummary::default();
+    };
+    let branches = repo.local_branches().map(|b| b.len()).unwrap_or(0);
+    GitSummary {
+        branch: st.branch,
+        staged: st.staged.len(),
+        modified: st.modified.len(),
+        untracked: st.untracked.len(),
+        branches,
     }
 }
 
@@ -932,6 +960,9 @@ struct App {
     ctx_branch: Option<String>,
     ctx_dirty: bool,
     ctx_last_refresh: std::time::Instant,
+    /// Working-tree counts for the dashboard GIT panel (staged / modified /
+    /// untracked / local branches), refreshed on the same timer as the context.
+    ctx_git: GitSummary,
     /// Detected shell profiles and selection, for the new-tab profile picker.
     profiles: Vec<veltor_terminal::ShellProfile>,
     profile_sel: usize,
@@ -961,6 +992,7 @@ struct App {
     ex_list_geom: std::cell::Cell<Option<Rect>>,
     term_panel_geom: std::cell::Cell<Option<Rect>>,
     editor_panel_geom: std::cell::Cell<Option<Rect>>,
+    git_panel_geom: std::cell::Cell<Option<Rect>>,
     /// The last left click (col, row, time), to detect double-clicks.
     last_click: Option<(u16, u16, std::time::Instant)>,
     /// Configured external Git tool (empty = auto-detect), from the TOML config.
@@ -1006,10 +1038,9 @@ impl App {
         let mcp_servers = load_mcp_servers();
         let cwd = std::env::current_dir().ok();
         let ctx_cwd = cwd.as_deref().map(shorten_path).unwrap_or_default();
-        let (ctx_branch, ctx_dirty) = cwd
-            .as_deref()
-            .map(read_git_context)
-            .unwrap_or((None, false));
+        let ctx_git = cwd.as_deref().map(read_git_summary).unwrap_or_default();
+        let ctx_branch = ctx_git.branch.clone();
+        let ctx_dirty = ctx_git.is_dirty();
 
         let env = prompt_env(&prompt_tool);
         let mut sessions = SessionManager::new();
@@ -1055,6 +1086,7 @@ impl App {
             ctx_branch,
             ctx_dirty,
             ctx_last_refresh: std::time::Instant::now(),
+            ctx_git,
             profiles: Vec::new(),
             profile_sel: 0,
             prompt_tool,
@@ -1072,6 +1104,7 @@ impl App {
             ex_list_geom: std::cell::Cell::new(None),
             term_panel_geom: std::cell::Cell::new(None),
             editor_panel_geom: std::cell::Cell::new(None),
+            git_panel_geom: std::cell::Cell::new(None),
             last_click: None,
             git_tool_pref,
             pending_launch: None,
@@ -1459,6 +1492,17 @@ impl App {
                 .is_some_and(|p| rect_contains(p, col, row))
             {
                 self.dash_focus = DashFocus::Terminal;
+                return;
+            }
+            // The GIT summary is display-only in the mosaic; clicking it opens
+            // the full changes view (the same as Ctrl+G g).
+            if self.ctx_branch.is_some()
+                && self
+                    .git_panel_geom
+                    .get()
+                    .is_some_and(|p| rect_contains(p, col, row))
+            {
+                self.open_git();
                 return;
             }
         }
@@ -2154,6 +2198,7 @@ impl App {
         self.ex_list_geom.set(None);
         self.term_panel_geom.set(None);
         self.editor_panel_geom.set(None);
+        self.git_panel_geom.set(None);
         if !veltor_ui::chrome::fits_minimum(area) {
             veltor_ui::render_too_small(frame, area, self.theme);
             return;
@@ -2351,32 +2396,70 @@ impl App {
     }
 
     fn draw_dash_git(&self, frame: &mut Frame, area: Rect) {
-        let branch = self.ctx_branch.as_deref().unwrap_or("—");
-        let block = veltor_ui::panel_block(self.theme, &format!("GIT · {branch}"), false);
+        let block = veltor_ui::panel_block(self.theme, "GIT", false);
         let inner = block.inner(area);
         frame.render_widget(block, area);
+        self.git_panel_geom.set(Some(area));
         let styles = self.theme.styles();
-        let line = if self.ctx_branch.is_none() {
-            Line::from(Span::styled(
-                "sin repositorio",
-                styles.palette_item.add_modifier(Modifier::DIM),
-            ))
-        } else if self.ctx_dirty {
-            Line::from(Span::styled("● cambios sin confirmar", styles.warning))
+
+        // Outside a repository: a single dim line, nothing else to show.
+        if self.ctx_branch.is_none() {
+            frame.render_widget(
+                Paragraph::new("sin repositorio")
+                    .style(styles.palette_item.add_modifier(Modifier::DIM)),
+                inner,
+            );
+            return;
+        }
+
+        let g = &self.ctx_git;
+        let branch = self.ctx_branch.as_deref().unwrap_or("—");
+        let width = inner.width as usize;
+
+        // Line 1: the branch gets the full inner width (the title was too narrow
+        // and truncated long names), in the accent colour.
+        let branch_line = Line::from(Span::styled(
+            truncate_ellipsis(branch, width),
+            styles.palette_match.add_modifier(Modifier::BOLD),
+        ));
+
+        // Line 2: overall dirty/clean state.
+        let status_line = if g.is_dirty() {
+            Line::from(Span::styled("● sin confirmar", styles.warning))
         } else {
             Line::from(Span::styled(
                 "✔ limpio",
                 styles.palette_item.add_modifier(Modifier::DIM),
             ))
         };
+
+        // Line 3: the breakdown — modified / staged / untracked.
+        let counts_line = Line::from(vec![
+            Span::styled(format!("{} mod", g.modified), styles.warning),
+            Span::styled("  ", styles.palette_item),
+            Span::styled(
+                format!("{} stg", g.staged),
+                styles.palette_match.add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("  ", styles.palette_item),
+            Span::styled(
+                format!("{} new", g.untracked),
+                styles.palette_item.add_modifier(Modifier::DIM),
+            ),
+        ]);
+
+        // Line 4: local branch count + how to open the full view.
+        let foot_line = Line::from(Span::styled(
+            format!(
+                "{} rama{} · Ctrl+G g",
+                g.branches,
+                if g.branches == 1 { "" } else { "s" }
+            ),
+            styles.palette_item.add_modifier(Modifier::DIM),
+        ));
+
         frame.render_widget(
-            Paragraph::new(vec![
-                line,
-                Line::from(Span::styled(
-                    "Ctrl+G g para ver cambios",
-                    styles.palette_item.add_modifier(Modifier::DIM),
-                )),
-            ]),
+            Paragraph::new(vec![branch_line, status_line, counts_line, foot_line]),
             inner,
         );
     }
@@ -3608,9 +3691,10 @@ impl App {
         }
         self.ctx_last_refresh = std::time::Instant::now();
         if let Ok(cwd) = std::env::current_dir() {
-            let (branch, dirty) = read_git_context(&cwd);
-            self.ctx_branch = branch;
-            self.ctx_dirty = dirty;
+            let summary = read_git_summary(&cwd);
+            self.ctx_branch = summary.branch.clone();
+            self.ctx_dirty = summary.is_dirty();
+            self.ctx_git = summary;
         }
     }
 
@@ -4750,6 +4834,22 @@ fn rect_contains(r: Rect, col: u16, row: u16) -> bool {
     col >= r.x && col < r.x + r.width && row >= r.y && row < r.y + r.height
 }
 
+/// `s` truncated to at most `max` columns, with a trailing `…` when it was cut.
+/// Counts by characters (good enough for branch names, which are ASCII-ish);
+/// `max == 0` yields an empty string.
+fn truncate_ellipsis(s: &str, max: usize) -> String {
+    if max == 0 {
+        return String::new();
+    }
+    if s.chars().count() <= max {
+        return s.to_owned();
+    }
+    let keep = max.saturating_sub(1);
+    let mut out: String = s.chars().take(keep).collect();
+    out.push('…');
+    out
+}
+
 /// `used`/`total` as a 0..=100 percentage, saturating and dividing safely.
 fn pct(used: u64, total: u64) -> u16 {
     if total == 0 {
@@ -4891,5 +4991,38 @@ fn control_byte(c: char) -> Option<u8> {
         '^' => Some(0x1e),
         '_' => Some(0x1f),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncate_ellipsis_keeps_short_strings() {
+        assert_eq!(truncate_ellipsis("develop", 10), "develop");
+        assert_eq!(truncate_ellipsis("develop", 7), "develop");
+    }
+
+    #[test]
+    fn truncate_ellipsis_cuts_long_strings() {
+        assert_eq!(truncate_ellipsis("feature/dashboard", 8), "feature…");
+        assert_eq!(truncate_ellipsis("abc", 1), "…");
+        assert_eq!(truncate_ellipsis("abc", 0), "");
+    }
+
+    #[test]
+    fn git_summary_dirty_when_any_count_nonzero() {
+        assert!(!GitSummary::default().is_dirty());
+        let staged = GitSummary {
+            staged: 1,
+            ..Default::default()
+        };
+        assert!(staged.is_dirty());
+        let untracked = GitSummary {
+            untracked: 2,
+            ..Default::default()
+        };
+        assert!(untracked.is_dirty());
     }
 }

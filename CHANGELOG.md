@@ -35,6 +35,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   prefix (Ctrl+G) and F1 stay available while a panel is focused. The monitor
   bars are coloured by load (green/amber/red) so a near-full disk reads as a
   warning.
+- GIT summary panel in the dashboard left column (issue #94): the panel now
+  shows the current branch on its own full-width line (long names are truncated
+  with an ellipsis instead of being cut off by the title), a dirty/clean marker,
+  and the real working-tree breakdown — modified / staged / untracked counts —
+  plus the number of local branches, all read from `veltor-git` and refreshed on
+  the status-bar timer. Clicking the panel opens the full changes view (the same
+  as `Ctrl+G g`).
 - Optional themed shell-prompt integration in the TUI (issue #82): the "Shell
   prompt…" palette command detects installed prompt tools (starship,
   oh-my-posh) and lets you opt one in (or "Off"); the choice is persisted and

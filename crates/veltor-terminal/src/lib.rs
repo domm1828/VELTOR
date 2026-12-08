@@ -79,6 +79,9 @@ pub struct PtySession {
     rx: Receiver<Vec<u8>>,
     alive: bool,
     label: String,
+    /// Carry buffer for scanning terminal queries (DSR/DA) that need a reply;
+    /// holds an incomplete trailing control sequence between reads.
+    qscan: Vec<u8>,
 }
 
 impl PtySession {
@@ -167,6 +170,7 @@ impl PtySession {
             rx,
             alive: true,
             label: config.label,
+            qscan: Vec::new(),
         })
     }
 
@@ -177,6 +181,7 @@ impl PtySession {
         loop {
             match self.rx.try_recv() {
                 Ok(bytes) => {
+                    self.qscan.extend_from_slice(&bytes);
                     self.emulator.feed(&bytes);
                     changed = true;
                 }
@@ -187,10 +192,38 @@ impl PtySession {
                 }
             }
         }
+        if changed {
+            self.answer_terminal_queries();
+        }
         if let Ok(Some(_status)) = self.child.try_wait() {
             self.alive = false;
         }
         changed
+    }
+
+    /// Reply to terminal queries the program emitted this round. Windows ConPTY
+    /// in particular sends a cursor-position report request (`CSI 6 n`) and
+    /// *blocks until it is answered* before drawing the shell prompt — without
+    /// this reply the terminal pane stays blank. We answer with the emulator's
+    /// current cursor position, and also handle a status report (`CSI 5 n`) and
+    /// primary Device Attributes (`CSI c`).
+    fn answer_terminal_queries(&mut self) {
+        let q = scan_terminal_queries(&mut self.qscan);
+        let mut reply = Vec::new();
+        if q.cursor_position {
+            let (row, col) = self.emulator.screen().cursor_position();
+            reply.extend_from_slice(format!("\x1b[{};{}R", row + 1, col + 1).as_bytes());
+        }
+        if q.status {
+            reply.extend_from_slice(b"\x1b[0n");
+        }
+        if q.device_attributes {
+            // Identify as a VT102.
+            reply.extend_from_slice(b"\x1b[?6c");
+        }
+        if !reply.is_empty() {
+            let _ = self.send_input(&reply);
+        }
     }
 
     /// The current screen model, for rendering.
@@ -365,6 +398,68 @@ pub fn detect_shell() -> String {
     } else {
         std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string())
     }
+}
+
+/// Terminal queries found in program output that the host must answer.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct TermQueries {
+    /// `CSI 6 n` — report the cursor position (`CSI row ; col R`).
+    cursor_position: bool,
+    /// `CSI 5 n` — report device status (`CSI 0 n` = OK).
+    status: bool,
+    /// `CSI c` / `CSI 0 c` — report primary Device Attributes.
+    device_attributes: bool,
+}
+
+/// Scan terminal output in `buf` for host queries that need a reply, consuming
+/// the bytes it inspects and keeping any incomplete trailing control sequence
+/// for the next call. The buffer is scan-only (the VT parser is fed the original
+/// bytes separately); it is capped so a never-terminated sequence cannot grow it
+/// without bound.
+fn scan_terminal_queries(buf: &mut Vec<u8>) -> TermQueries {
+    const ESC: u8 = 0x1b;
+    let mut q = TermQueries::default();
+    let n = buf.len();
+    let mut i = 0usize;
+    let mut consumed = 0usize;
+    while i < n {
+        if buf[i] != ESC {
+            i += 1;
+            consumed = i;
+            continue;
+        }
+        // A CSI is `ESC [ <params> <final>` with final in 0x40..=0x7e.
+        if i + 1 >= n {
+            break; // incomplete: keep the trailing ESC
+        }
+        if buf[i + 1] != b'[' {
+            i += 1; // a non-CSI escape; irrelevant to queries
+            consumed = i;
+            continue;
+        }
+        let mut j = i + 2;
+        while j < n && !(0x40..=0x7e).contains(&buf[j]) {
+            j += 1;
+        }
+        if j >= n {
+            break; // incomplete CSI: keep from the ESC
+        }
+        let params = &buf[i + 2..j];
+        match buf[j] {
+            b'n' if params == b"6" => q.cursor_position = true,
+            b'n' if params == b"5" => q.status = true,
+            b'c' if params.is_empty() || params == b"0" => q.device_attributes = true,
+            _ => {}
+        }
+        i = j + 1;
+        consumed = i;
+    }
+    buf.drain(..consumed);
+    // Bound the carry: a lone ESC/partial CSI that never completes is dropped.
+    if buf.len() > 64 {
+        buf.clear();
+    }
+    q
 }
 
 /// A selectable shell profile for a new tab: a display name and the program to
@@ -561,6 +656,64 @@ mod tests {
         let one = detect_prompt_tools_with(|p| p == "starship");
         assert_eq!(one.len(), 1);
         assert_eq!(one[0].program, "starship");
+    }
+
+    #[test]
+    fn scans_cursor_position_and_device_queries() {
+        let mut buf = b"text\x1b[6nmore".to_vec();
+        let q = scan_terminal_queries(&mut buf);
+        assert!(q.cursor_position);
+        assert!(!q.status && !q.device_attributes);
+
+        let mut buf = b"\x1b[5n".to_vec();
+        assert!(scan_terminal_queries(&mut buf).status);
+
+        for seq in [&b"\x1b[c"[..], &b"\x1b[0c"[..]] {
+            let mut buf = seq.to_vec();
+            assert!(scan_terminal_queries(&mut buf).device_attributes, "{seq:?}");
+        }
+
+        // A plain SGR color sequence is not a query.
+        let mut buf = b"\x1b[31mred\x1b[0m".to_vec();
+        let q = scan_terminal_queries(&mut buf);
+        assert_eq!(q, TermQueries::default());
+    }
+
+    #[test]
+    fn query_split_across_reads_is_detected_once_complete() {
+        // `CSI 6 n` arrives in two halves.
+        let mut buf = b"abc\x1b[".to_vec();
+        let q1 = scan_terminal_queries(&mut buf);
+        assert!(!q1.cursor_position, "must wait for the final byte");
+        buf.extend_from_slice(b"6n");
+        let q2 = scan_terminal_queries(&mut buf);
+        assert!(q2.cursor_position);
+        assert!(buf.is_empty());
+    }
+
+    #[test]
+    #[ignore = "spawns a real shell; run locally with --ignored --nocapture"]
+    fn real_shell_output_renders() {
+        // Regression guard for the blank-pane bug: Windows ConPTY blocks on a
+        // cursor-position report (`CSI 6 n`) until answered. With pump() replying,
+        // the shell draws its prompt and command output. Not run in CI (needs a
+        // real shell/PTY); kept for local verification across platforms.
+        let mut s = PtySession::spawn_default_shell(24, 80).expect("spawn shell");
+        s.send_input(b"echo VELTOR_OK\r\n").expect("write");
+        let start = std::time::Instant::now();
+        let mut contents = String::new();
+        while start.elapsed() < std::time::Duration::from_secs(5) {
+            s.pump();
+            contents = s.screen().contents();
+            if contents.contains("VELTOR_OK") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(
+            contents.contains("VELTOR_OK"),
+            "shell output never rendered; screen was: {contents:?}"
+        );
     }
 
     #[test]

@@ -24,8 +24,8 @@ pub mod palette;
 pub mod theme;
 
 pub use chrome::{
-    centered_rect, render_empty_state, render_overlay, render_palette, render_status_bar,
-    render_tabs, render_too_small,
+    centered_rect, panel_block, render_empty_state, render_hgauge, render_overlay, render_palette,
+    render_status_bar, render_tabs, render_too_small,
 };
 pub use clipboard::{Clipboard, ClipboardError, MemoryClipboard, SystemClipboard};
 pub use input::{Action, Chord, InputMode, InputRouter, Key, Keymap, KeymapError, Routed};

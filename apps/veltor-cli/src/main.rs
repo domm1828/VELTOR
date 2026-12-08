@@ -835,6 +835,16 @@ enum TabHit {
     Plus,
 }
 
+/// Which dashboard panel currently has the keyboard, when no overlay is open.
+/// The terminal is the default; focusing the explorer lets the arrows/Enter
+/// drive it inline instead of going to the shell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DashFocus {
+    Terminal,
+    Explorer,
+    Editor,
+}
+
 /// What, if anything, is overlaid on top of the panels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Overlay {
@@ -937,6 +947,22 @@ struct App {
     /// overlay's clickable list rows (item `i` at `y + i`). Updated each frame.
     tabs_geom: std::cell::Cell<Option<Rect>>,
     click_body: std::cell::Cell<Option<Rect>>,
+    /// A periodic local metrics snapshot for the dashboard monitor panel.
+    dash_monitor: Option<veltor_monitor::LocalReport>,
+    dash_monitor_at: std::time::Instant,
+    /// The terminal panel's inner screen size (cols, rows) from the last frame,
+    /// so the PTY can be resized to the panel rather than the whole window.
+    term_screen: std::cell::Cell<Option<(u16, u16)>>,
+    /// Which dashboard panel has the keyboard (terminal by default).
+    dash_focus: DashFocus,
+    /// Dashboard click geometry from the last frame: the explorer panel, its
+    /// inner list (row `i` at `y + i`), and the terminal panel.
+    ex_panel_geom: std::cell::Cell<Option<Rect>>,
+    ex_list_geom: std::cell::Cell<Option<Rect>>,
+    term_panel_geom: std::cell::Cell<Option<Rect>>,
+    editor_panel_geom: std::cell::Cell<Option<Rect>>,
+    /// The last left click (col, row, time), to detect double-clicks.
+    last_click: Option<(u16, u16, std::time::Instant)>,
     /// Configured external Git tool (empty = auto-detect), from the TOML config.
     git_tool_pref: String,
     /// A pending request to suspend the TUI and run a process (name + command).
@@ -1003,7 +1029,8 @@ impl App {
             palette,
             theme,
             overlay: Overlay::None,
-            explorer: None,
+            // Opened once so the dashboard's explorer panel has a tree to show.
+            explorer: Explorer::open().ok(),
             git: None,
             editor: None,
             monitor: None,
@@ -1037,6 +1064,15 @@ impl App {
             theme_original: theme,
             tabs_geom: std::cell::Cell::new(None),
             click_body: std::cell::Cell::new(None),
+            dash_monitor: None,
+            dash_monitor_at: std::time::Instant::now(),
+            term_screen: std::cell::Cell::new(None),
+            dash_focus: DashFocus::Terminal,
+            ex_panel_geom: std::cell::Cell::new(None),
+            ex_list_geom: std::cell::Cell::new(None),
+            term_panel_geom: std::cell::Cell::new(None),
+            editor_panel_geom: std::cell::Cell::new(None),
+            last_click: None,
             git_tool_pref,
             pending_launch: None,
             session_location: SessionLocation::Local,
@@ -1069,6 +1105,10 @@ impl App {
             self.sync_session_tasks();
             // Refresh the status-bar git context on its timer.
             self.poll_context_refresh();
+            // Refresh the dashboard's local metrics snapshot on its interval.
+            self.poll_dash_monitor();
+            // Keep the PTY sized to the terminal panel (not the whole window).
+            self.sync_term_size()?;
 
             terminal.draw(|frame| self.draw(frame))?;
 
@@ -1279,6 +1319,26 @@ impl App {
             self.open_help();
             return Ok(());
         }
+        // When the explorer panel has focus, the keyboard drives it inline
+        // (nav + open) instead of going to the shell. It yields the command
+        // prefix (Ctrl+G) and F1 back to the global router, and steps aside
+        // while a command prefix is pending so the next key completes it.
+        if self.dash_focus == DashFocus::Explorer
+            && self.router.mode() != InputMode::Command
+            && self.dash_explorer_key(key)
+        {
+            return Ok(());
+        }
+        // When the editor panel has focus, the keyboard edits it inline. Esc
+        // returns focus to the terminal (the file stays open); the command
+        // prefix (Ctrl+G) still falls through to the global router.
+        if self.dash_focus == DashFocus::Editor
+            && self.overlay == Overlay::None
+            && self.router.mode() != InputMode::Command
+            && self.dash_editor_key(key)
+        {
+            return Ok(());
+        }
         match self.router.handle(&key) {
             Routed::Forward => {
                 if let Some(bytes) = encode_key(&key) {
@@ -1331,6 +1391,14 @@ impl App {
     }
 
     fn on_mouse_click(&mut self, col: u16, row: u16, middle: bool) {
+        // Detect a left double-click on the same row within 400ms.
+        let now = std::time::Instant::now();
+        let double = !middle
+            && self
+                .last_click
+                .is_some_and(|(_, r, t)| r == row && now.duration_since(t) < DOUBLE_CLICK);
+        self.last_click = (!middle).then_some((col, row, now));
+
         // Tab bar: only when no overlay is covering it.
         if self.overlay == Overlay::None {
             if let Some(bar) = self.tabs_geom.get() {
@@ -1347,6 +1415,51 @@ impl App {
                     }
                     return;
                 }
+            }
+            // Click a dashboard panel to focus it. In the explorer a single
+            // click selects the row; a double-click opens it (file → editor,
+            // directory → descend). Clicking the editor or terminal focuses it.
+            if self
+                .ex_panel_geom
+                .get()
+                .is_some_and(|p| rect_contains(p, col, row))
+            {
+                self.focus_explorer_panel();
+                if let Some(list) = self.ex_list_geom.get() {
+                    if rect_contains(list, col, row) {
+                        let rel = (row - list.y) as usize;
+                        if let Some(e) = self.explorer.as_mut() {
+                            if rel < e.entries.len() {
+                                e.selected = rel;
+                            }
+                        }
+                        if double {
+                            if let Some(path) = self.explorer_selected_file() {
+                                self.open_editor_inline(&path);
+                            } else if let Some(e) = self.explorer.as_mut() {
+                                e.activate();
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+            if self.editor.is_some()
+                && self
+                    .editor_panel_geom
+                    .get()
+                    .is_some_and(|p| rect_contains(p, col, row))
+            {
+                self.dash_focus = DashFocus::Editor;
+                return;
+            }
+            if self
+                .term_panel_geom
+                .get()
+                .is_some_and(|p| rect_contains(p, col, row))
+            {
+                self.dash_focus = DashFocus::Terminal;
+                return;
             }
         }
 
@@ -1548,9 +1661,12 @@ impl App {
                     s.scroll_down(5);
                 }
             }
-            Action::FocusExplorer => self.open_explorer(),
+            Action::FocusExplorer => self.focus_explorer_panel(),
             Action::FocusGit => self.open_git(),
-            Action::FocusTerminal => self.focus("Terminal"),
+            Action::FocusTerminal => {
+                self.dash_focus = DashFocus::Terminal;
+                self.focus("Terminal");
+            }
             Action::FocusAgents => self.open_agents(),
             Action::FocusMonitor => self.open_monitor(),
             Action::FocusTasks => self.open_tasks(),
@@ -1651,6 +1767,101 @@ impl App {
         }
     }
 
+    /// Drive the inline (dashboard) explorer panel while it has focus. Returns
+    /// `true` when the key was consumed; `false` for the command prefix (Ctrl+G)
+    /// and F1, which fall through to the global router.
+    fn dash_explorer_key(&mut self, key: KeyEvent) -> bool {
+        if key.code == KeyCode::F(1) {
+            return false;
+        }
+        if key.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(key.code, KeyCode::Char('g') | KeyCode::Char('G'))
+        {
+            return false;
+        }
+        if self.explorer.is_none() {
+            self.dash_focus = DashFocus::Terminal;
+            return false;
+        }
+        match key.code {
+            KeyCode::Esc => {
+                self.dash_focus = DashFocus::Terminal;
+                self.hint = self.tr.t("hint.default").to_owned();
+            }
+            KeyCode::Up => {
+                if let Some(e) = self.explorer.as_mut() {
+                    e.select_prev();
+                }
+            }
+            KeyCode::Down => {
+                if let Some(e) = self.explorer.as_mut() {
+                    e.select_next();
+                }
+            }
+            KeyCode::Left | KeyCode::Backspace => {
+                if let Some(e) = self.explorer.as_mut() {
+                    e.ascend();
+                }
+            }
+            // Enter opens a file inline in the right-hand editor panel, or
+            // descends into a directory.
+            KeyCode::Enter => {
+                if let Some(path) = self.explorer_selected_file() {
+                    self.open_editor_inline(&path);
+                } else if let Some(e) = self.explorer.as_mut() {
+                    e.activate();
+                }
+            }
+            // 'o' opens the selected file in $EDITOR.
+            KeyCode::Char('o') => {
+                if let Some(path) = self.explorer_selected_file() {
+                    self.open_external_editor(&path);
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+
+    /// Drive the inline editor panel while it has focus. Returns `true` when the
+    /// key was consumed; `false` for the command prefix (Ctrl+G), which falls
+    /// through to the global router. Esc returns focus to the terminal without
+    /// closing the file (a search in progress is cancelled instead).
+    fn dash_editor_key(&mut self, key: KeyEvent) -> bool {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if ctrl && matches!(key.code, KeyCode::Char('g') | KeyCode::Char('G')) {
+            return false;
+        }
+        if self.editor.is_none() {
+            self.dash_focus = DashFocus::Terminal;
+            return false;
+        }
+        if key.code == KeyCode::Esc && !ctrl && !self.editor.as_ref().is_some_and(|e| e.searching) {
+            self.dash_focus = DashFocus::Terminal;
+            self.hint = self.tr.t("hint.default").to_owned();
+            return true;
+        }
+        self.on_editor_key(key);
+        if self.editor.is_none() {
+            self.dash_focus = DashFocus::Terminal;
+        }
+        true
+    }
+
+    /// Focus the inline explorer panel (opening the tree if needed) so the
+    /// keyboard drives it; the terminal keeps running underneath.
+    fn focus_explorer_panel(&mut self) {
+        if self.explorer.is_none() {
+            self.explorer = Explorer::open().ok();
+        }
+        if self.explorer.is_some() {
+            self.dash_focus = DashFocus::Explorer;
+            self.hint = "↑↓ mover · Enter abrir · ← subir · o $EDITOR · Esc terminal".to_owned();
+        } else {
+            self.hint = "No se pudo abrir el explorador".to_owned();
+        }
+    }
+
     fn on_explorer_key(&mut self, key: KeyEvent) {
         if self.explorer.is_none() {
             self.overlay = Overlay::None;
@@ -1733,9 +1944,29 @@ impl App {
         };
         match result {
             Ok(()) => {
-                self.explorer = None;
+                // Keep the explorer tree so the dashboard panel stays populated
+                // after opening a file.
                 self.overlay = Overlay::Editor;
                 self.hint = self.tr.t("hint.default").to_owned();
+            }
+            Err(err) => self.hint = format!("Editor: {err}"),
+        }
+    }
+
+    /// Open `path` in the built-in editor *inline* in the dashboard's right-hand
+    /// EDITOR panel and focus it, so the file can be edited there without the
+    /// terminal losing its place. A new tab if the editor is already open.
+    fn open_editor_inline(&mut self, path: &Path) {
+        let result = if let Some(editor) = self.editor.as_mut() {
+            editor.add_tab(path)
+        } else {
+            Editor::open(path).map(|editor| self.editor = Some(editor))
+        };
+        match result {
+            Ok(()) => {
+                self.overlay = Overlay::None;
+                self.dash_focus = DashFocus::Editor;
+                self.hint = "editar · Ctrl+S guardar · Ctrl+Q cerrar · Esc al terminal".to_owned();
             }
             Err(err) => self.hint = format!("Editor: {err}"),
         }
@@ -1746,7 +1977,6 @@ impl App {
         let editor = resolve_editor(None);
         let command = editor_command(&editor, path);
         self.hint = format!("Launching {editor}…");
-        self.explorer = None;
         self.overlay = Overlay::None;
         self.pending_launch = Some((editor, command));
     }
@@ -1920,6 +2150,10 @@ impl App {
         // Mouse geometry is recomputed every frame; clear last frame's.
         self.tabs_geom.set(None);
         self.click_body.set(None);
+        self.ex_panel_geom.set(None);
+        self.ex_list_geom.set(None);
+        self.term_panel_geom.set(None);
+        self.editor_panel_geom.set(None);
         if !veltor_ui::chrome::fits_minimum(area) {
             veltor_ui::render_too_small(frame, area, self.theme);
             return;
@@ -1929,68 +2163,9 @@ impl App {
             self.draw_editor(frame, area);
             return;
         }
-        let [tabs_area, term_area, status_area] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Min(0),
-            Constraint::Length(1),
-        ])
-        .areas(area);
-
-        // The top bar: session tabs on the left, a permanent local/remote
-        // indicator on the right (highlighted when the session is remote).
-        let indicator = self.session_location.indicator();
-        let ind_width = (indicator.chars().count() as u16 + 2).min(tabs_area.width);
-        let [tabs_left, ind_area] =
-            Layout::horizontal([Constraint::Min(0), Constraint::Length(ind_width)])
-                .areas(tabs_area);
-        let labels = self.sessions.labels();
-        self.tabs_geom.set(Some(tabs_left));
-        veltor_ui::render_tabs(
-            frame,
-            tabs_left,
-            &labels,
-            self.sessions.active_index(),
-            self.theme,
-        );
-        let styles = self.theme.styles();
-        let ind_style = if self.session_location.is_remote() {
-            styles.warning
-        } else {
-            styles.status_bar
-        };
-        frame.render_widget(
-            Paragraph::new(format!(" {indicator} ")).style(ind_style),
-            ind_area,
-        );
-
-        if let Some(session) = self.sessions.active() {
-            veltor_ui::render_screen(frame, term_area, session.screen());
-        }
-
-        // Bottom bar: mode + hint on the left, and the cwd/git context on the
-        // right (mirrors the local/remote indicator in the top bar).
-        let hint = self.status_hint();
-        let ctx = self.context_segment();
-        if ctx.is_empty() {
-            veltor_ui::render_status_bar(frame, status_area, self.router.mode(), self.theme, &hint);
-        } else {
-            let ctx_w = (ctx.chars().count() as u16).min(status_area.width.saturating_sub(12));
-            let [bar_area, ctx_area] =
-                Layout::horizontal([Constraint::Min(0), Constraint::Length(ctx_w)])
-                    .areas(status_area);
-            veltor_ui::render_status_bar(frame, bar_area, self.router.mode(), self.theme, &hint);
-            let cstyle = if self.ctx_dirty {
-                styles.warning
-            } else {
-                styles.status_bar
-            };
-            frame.render_widget(
-                Paragraph::new(ctx)
-                    .style(cstyle)
-                    .alignment(Alignment::Right),
-                ctx_area,
-            );
-        }
+        // The dashboard is the default backdrop (a tiled mosaic with the
+        // terminal as one panel); overlays and the which-key popup draw on top.
+        self.draw_dashboard(frame, area);
 
         match self.overlay {
             Overlay::Palette => {
@@ -2017,6 +2192,328 @@ impl App {
         // actions available for the next keystroke.
         if self.overlay == Overlay::None && self.router.mode() == InputMode::Command {
             self.draw_which_key(frame, area);
+        }
+    }
+
+    /// Draw the default dashboard: a header, a tiled body (explorer + git on
+    /// the left; editor, a monitor/agents row, and the live terminal on the
+    /// right) and a footer. Overlays (Ctrl+G) draw on top as "focus" views.
+    fn draw_dashboard(&self, frame: &mut Frame, area: Rect) {
+        let styles = self.theme.styles();
+        let [header, body, footer] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Min(0),
+            Constraint::Length(1),
+        ])
+        .areas(area);
+
+        self.draw_dash_header(frame, header);
+
+        let [left, right] =
+            Layout::horizontal([Constraint::Length(30), Constraint::Min(0)]).areas(body);
+        let [explorer_a, git_a] =
+            Layout::vertical([Constraint::Min(0), Constraint::Length(6)]).areas(left);
+        let [editor_a, mid_a, term_a] = Layout::vertical([
+            Constraint::Percentage(42),
+            Constraint::Length(8),
+            Constraint::Min(6),
+        ])
+        .areas(right);
+        let [monitor_a, agents_a] =
+            Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
+                .areas(mid_a);
+
+        self.draw_dash_explorer(frame, explorer_a);
+        self.draw_dash_git(frame, git_a);
+        self.draw_dash_editor(frame, editor_a);
+        self.draw_dash_monitor(frame, monitor_a);
+        self.draw_dash_agents(frame, agents_a);
+        self.draw_dash_terminal(frame, term_a);
+
+        // Footer: mode + hint on the left, cwd/git context on the right.
+        let hint = self.status_hint();
+        let ctx = self.context_segment();
+        if ctx.is_empty() {
+            veltor_ui::render_status_bar(frame, footer, self.router.mode(), self.theme, &hint);
+        } else {
+            let ctx_w = (ctx.chars().count() as u16).min(footer.width.saturating_sub(12));
+            let [bar_area, ctx_area] =
+                Layout::horizontal([Constraint::Min(0), Constraint::Length(ctx_w)]).areas(footer);
+            veltor_ui::render_status_bar(frame, bar_area, self.router.mode(), self.theme, &hint);
+            let cstyle = if self.ctx_dirty {
+                styles.warning
+            } else {
+                styles.status_bar
+            };
+            frame.render_widget(
+                Paragraph::new(ctx)
+                    .style(cstyle)
+                    .alignment(Alignment::Right),
+                ctx_area,
+            );
+        }
+    }
+
+    /// The dashboard header line: `VELTOR` wordmark, workspace, a local/remote
+    /// badge on the left; the command prefix hint and an AI-approvals badge on
+    /// the right.
+    fn draw_dash_header(&self, frame: &mut Frame, area: Rect) {
+        let styles = self.theme.styles();
+        frame.render_widget(Paragraph::new("").style(styles.status_bar), area);
+
+        let workspace = self
+            .ctx_cwd
+            .rsplit(['\\', '/'])
+            .find(|s| !s.is_empty())
+            .unwrap_or("workspace");
+        let loc = self.session_location.indicator();
+        let loc_style = if self.session_location.is_remote() {
+            styles.warning.add_modifier(Modifier::BOLD)
+        } else {
+            styles.palette_selected
+        };
+        let left = Line::from(vec![
+            Span::styled(
+                " VELTOR ",
+                styles.palette_match.add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("workspace: {workspace}  "),
+                styles.status_bar.add_modifier(Modifier::DIM),
+            ),
+            Span::styled(format!(" {loc} "), loc_style),
+        ]);
+
+        let pending = self.approvals.pending_count();
+        let mut right = vec![Span::styled(
+            "Ctrl+G prefijo  ",
+            styles.status_bar.add_modifier(Modifier::DIM),
+        )];
+        if pending > 0 {
+            right.push(Span::styled(
+                format!(
+                    " IA · {pending} aprobación{} ",
+                    if pending == 1 { "" } else { "es" }
+                ),
+                styles.warning.add_modifier(Modifier::BOLD),
+            ));
+        }
+        let right = Line::from(right);
+        let right_w = (right.width() as u16).min(area.width);
+        let [left_a, right_a] =
+            Layout::horizontal([Constraint::Min(0), Constraint::Length(right_w)]).areas(area);
+        frame.render_widget(Paragraph::new(left).style(styles.status_bar), left_a);
+        frame.render_widget(
+            Paragraph::new(right)
+                .style(styles.status_bar)
+                .alignment(Alignment::Right),
+            right_a,
+        );
+    }
+
+    fn draw_dash_explorer(&self, frame: &mut Frame, area: Rect) {
+        let focused = self.dash_focus == DashFocus::Explorer;
+        let block = veltor_ui::panel_block(self.theme, "EXPLORADOR", focused);
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        self.ex_panel_geom.set(Some(area));
+        self.ex_list_geom.set(Some(inner));
+        let styles = self.theme.styles();
+        match self.explorer.as_ref() {
+            Some(explorer) if !explorer.entries.is_empty() => {
+                let items: Vec<ListItem> = explorer
+                    .entries
+                    .iter()
+                    .map(|e| {
+                        let marker = if e.is_dir { "▸ " } else { "  " };
+                        let suffix = if e.is_dir { "/" } else { "" };
+                        ListItem::new(format!("{marker}{}{suffix}", e.name))
+                    })
+                    .collect();
+                let highlight = if focused {
+                    styles.palette_selected.add_modifier(Modifier::BOLD)
+                } else {
+                    styles.palette_item.add_modifier(Modifier::DIM)
+                };
+                let list = List::new(items)
+                    .style(styles.palette_item)
+                    .highlight_style(highlight);
+                let mut state = ListState::default();
+                state.select(Some(explorer.selected));
+                frame.render_stateful_widget(list, inner, &mut state);
+            }
+            _ => frame.render_widget(
+                Paragraph::new("Ctrl+G e para explorar")
+                    .style(styles.palette_item.add_modifier(Modifier::DIM)),
+                inner,
+            ),
+        }
+    }
+
+    fn draw_dash_git(&self, frame: &mut Frame, area: Rect) {
+        let branch = self.ctx_branch.as_deref().unwrap_or("—");
+        let block = veltor_ui::panel_block(self.theme, &format!("GIT · {branch}"), false);
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        let styles = self.theme.styles();
+        let line = if self.ctx_branch.is_none() {
+            Line::from(Span::styled(
+                "sin repositorio",
+                styles.palette_item.add_modifier(Modifier::DIM),
+            ))
+        } else if self.ctx_dirty {
+            Line::from(Span::styled("● cambios sin confirmar", styles.warning))
+        } else {
+            Line::from(Span::styled(
+                "✔ limpio",
+                styles.palette_item.add_modifier(Modifier::DIM),
+            ))
+        };
+        frame.render_widget(
+            Paragraph::new(vec![
+                line,
+                Line::from(Span::styled(
+                    "Ctrl+G g para ver cambios",
+                    styles.palette_item.add_modifier(Modifier::DIM),
+                )),
+            ]),
+            inner,
+        );
+    }
+
+    fn draw_dash_editor(&self, frame: &mut Frame, area: Rect) {
+        let focused = self.dash_focus == DashFocus::Editor;
+        let block = veltor_ui::panel_block(self.theme, "EDITOR", focused);
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        self.editor_panel_geom.set(Some(area));
+        if self.editor.is_some() {
+            self.draw_editor(frame, inner);
+        } else {
+            veltor_ui::render_empty_state(
+                frame,
+                inner,
+                self.theme,
+                "doble-clic un archivo del explorador (o Enter) para editar",
+            );
+        }
+    }
+
+    fn draw_dash_monitor(&self, frame: &mut Frame, area: Rect) {
+        let block = veltor_ui::panel_block(self.theme, "MONITOR · local", false);
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        let styles = self.theme.styles();
+        let Some(report) = self.dash_monitor.as_ref() else {
+            frame.render_widget(
+                Paragraph::new("muestreando…")
+                    .style(styles.palette_item.add_modifier(Modifier::DIM)),
+                inner,
+            );
+            return;
+        };
+        let cpu = report.cpu.global_percent.unwrap_or(0.0).round() as u16;
+        let ram = pct(report.memory.used_bytes, report.memory.total_bytes);
+        let disk = report
+            .disks
+            .first()
+            .map(|d| pct(d.used_bytes(), d.total_bytes))
+            .unwrap_or(0);
+        let rows = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+        ])
+        .split(inner);
+        veltor_ui::render_hgauge(
+            frame,
+            rows[0],
+            self.theme,
+            "CPU ",
+            cpu,
+            self.gauge_style(cpu),
+        );
+        veltor_ui::render_hgauge(
+            frame,
+            rows[1],
+            self.theme,
+            "RAM ",
+            ram,
+            self.gauge_style(ram),
+        );
+        veltor_ui::render_hgauge(
+            frame,
+            rows[2],
+            self.theme,
+            "Disk",
+            disk,
+            self.gauge_style(disk),
+        );
+    }
+
+    /// Colour a metric bar by load: green under 70%, amber under 90%, red above
+    /// — so a near-full disk reads as a warning rather than a fixed hue. Falls
+    /// back to the plain item style under the no-colour theme.
+    fn gauge_style(&self, percent: u16) -> ratatui::style::Style {
+        use ratatui::style::{Color, Style};
+        if self.theme == Theme::NoColor {
+            return self.theme.styles().palette_item;
+        }
+        let color = if percent < 70 {
+            Color::Green
+        } else if percent < 90 {
+            Color::Yellow
+        } else {
+            Color::Red
+        };
+        Style::default().fg(color)
+    }
+
+    fn draw_dash_agents(&self, frame: &mut Frame, area: Rect) {
+        let block = veltor_ui::panel_block(self.theme, "AGENTES", false);
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        let styles = self.theme.styles();
+        let pending = self.approvals.pending_count();
+        let mut lines = Vec::new();
+        if pending > 0 {
+            lines.push(Line::from(Span::styled(
+                format!("● {pending} aprobación(es) pendiente(s)"),
+                styles.warning.add_modifier(Modifier::BOLD),
+            )));
+        }
+        lines.push(Line::from(Span::styled(
+            "Ctrl+G a para la cola de agentes",
+            styles.palette_item.add_modifier(Modifier::DIM),
+        )));
+        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+    }
+
+    fn draw_dash_terminal(&self, frame: &mut Frame, area: Rect) {
+        let shell = self.session_location.indicator();
+        let focused = self.dash_focus == DashFocus::Terminal;
+        let block = veltor_ui::panel_block(self.theme, &format!("TERMINAL · {shell}"), focused);
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        self.term_panel_geom.set(Some(area));
+        if inner.height == 0 {
+            return;
+        }
+        let [tabs_a, screen_a] =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(inner);
+        self.term_screen
+            .set(Some((screen_a.width.max(1), screen_a.height.max(1))));
+        let labels = self.sessions.labels();
+        self.tabs_geom.set(Some(tabs_a));
+        veltor_ui::render_tabs(
+            frame,
+            tabs_a,
+            &labels,
+            self.sessions.active_index(),
+            self.theme,
+        );
+        if let Some(session) = self.sessions.active() {
+            veltor_ui::render_screen(frame, screen_a, session.screen());
         }
     }
 
@@ -2262,6 +2759,30 @@ impl App {
                 panel.refresh();
             }
         }
+    }
+
+    /// Refresh the dashboard's local metrics snapshot every ~2s (CPU sampling
+    /// briefly blocks, so it is throttled and runs from the loop, not the draw).
+    fn poll_dash_monitor(&mut self) {
+        if self.dash_monitor.is_some()
+            && self.dash_monitor_at.elapsed() < Duration::from_millis(2000)
+        {
+            return;
+        }
+        self.dash_monitor = Some(veltor_monitor::collect_local());
+        self.dash_monitor_at = std::time::Instant::now();
+    }
+
+    /// Resize the PTY to match the terminal panel's inner area when it changes,
+    /// so the shell wraps to the visible viewport rather than the whole window.
+    fn sync_term_size(&mut self) -> Result<()> {
+        if let Some((cols, rows)) = self.term_screen.get() {
+            if (cols, rows) != self.size {
+                self.size = (cols, rows);
+                self.sessions.resize_all(rows, cols)?;
+            }
+        }
+        Ok(())
     }
 
     fn on_monitor_key(&mut self, key: KeyEvent) {
@@ -4219,6 +4740,22 @@ fn prompt_env(tool: &str) -> Vec<(String, String)> {
     } else {
         vec![("VELTOR_PROMPT".to_owned(), tool.to_owned())]
     }
+}
+
+/// Maximum gap between two clicks on the same row to count as a double-click.
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+
+/// Whether the cell at (`col`, `row`) falls inside `r`.
+fn rect_contains(r: Rect, col: u16, row: u16) -> bool {
+    col >= r.x && col < r.x + r.width && row >= r.y && row < r.y + r.height
+}
+
+/// `used`/`total` as a 0..=100 percentage, saturating and dividing safely.
+fn pct(used: u64, total: u64) -> u16 {
+    if total == 0 {
+        return 0;
+    }
+    ((used.min(total) as u128 * 100 / total as u128) as u16).min(100)
 }
 
 fn palette_items(keymap: &veltor_ui::input::Keymap) -> Vec<PaletteItem> {

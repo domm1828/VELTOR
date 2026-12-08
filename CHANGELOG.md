@@ -15,6 +15,26 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   unaffected.
 
 ### Added
+- Dashboard view as the default layout (issue #93): VELTOR now opens as a tiled
+  mosaic instead of a full-screen terminal — a header (`VELTOR` wordmark,
+  workspace, local/remote badge, command-prefix hint and an AI-approvals badge),
+  a left column (explorer + git summary), a center editor area, a monitor/agents
+  row and the live terminal as a panel, plus a footer. Panels use rounded themed
+  borders; the terminal panel is sized to its area (the PTY resizes to the panel,
+  not the whole window), while Ctrl+G overlays act as full "focus" views. Added
+  `panel_block` and `render_hgauge` helpers to `veltor-ui`. First piece of Fase 9
+  (milestone #12).
+- Inline panel focus in the dashboard: the terminal is focused by default (keys
+  go to the shell); `Ctrl+G e` or a click focuses the explorer panel so the
+  arrows move, `o` opens the selection in `$EDITOR`, and Esc returns focus to
+  the terminal. Enter in the explorer, or a **double-click** on a file, opens it
+  **inline in the right-hand editor panel** and focuses it, so it can be edited
+  there (Ctrl+S save, Ctrl+Q close, Esc back to the terminal) without leaving
+  the dashboard; directories descend. Clicking the editor or terminal panel
+  focuses it. The focused panel is drawn with an accent border, and the command
+  prefix (Ctrl+G) and F1 stay available while a panel is focused. The monitor
+  bars are coloured by load (green/amber/red) so a near-full disk reads as a
+  warning.
 - Optional themed shell-prompt integration in the TUI (issue #82): the "Shell
   prompt…" palette command detects installed prompt tools (starship,
   oh-my-posh) and lets you opt one in (or "Off"); the choice is persisted and
